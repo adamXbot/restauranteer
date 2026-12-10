@@ -84,6 +84,8 @@ export type ResolveDuplicateInput = {
 	duplicateRelPath: string;
 	action: DuplicateResolutionAction;
 	hunkChoices?: Record<number, 'original' | 'copy'>;
+	expectedOriginalSha?: string | null;
+	expectedDuplicateSha?: string | null;
 };
 
 export type ResolveDuplicateResult = {
@@ -387,6 +389,49 @@ export async function resolveDuplicate(
 	const canonicalAbsPath = canonical.file_path;
 	const canonicalRelPath = toRestaurantRelPath(canonicalAbsPath);
 
+	// Always verify the canonical file still exists on disk before resolving
+	// (prevents `keep_original` from deleting the only surviving copy if a
+	// watcher unlink was dropped) and check optional staleness shas.
+	let currentOriginalSha: string;
+	try {
+		const origText = await readFile(canonicalAbsPath, 'utf8');
+		currentOriginalSha = hashContent(origText);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+			throw new DuplicateError(
+				409,
+				'The original file is no longer on disk — run reconcile before resolving'
+			);
+		}
+		throw new DuplicateError(500, 'Could not read original file');
+	}
+
+	if (input.expectedOriginalSha && input.expectedOriginalSha !== currentOriginalSha) {
+		throw new DuplicateError(
+			409,
+			'The original file changed since you opened this comparison — reload and try again'
+		);
+	}
+
+	if (input.expectedDuplicateSha) {
+		let currentDuplicateSha: string;
+		try {
+			const dupText = await readFile(duplicateAbsPath, 'utf8');
+			currentDuplicateSha = hashContent(dupText);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+				throw new DuplicateError(404, 'The duplicate file is no longer on disk');
+			}
+			throw new DuplicateError(500, 'Could not read duplicate file');
+		}
+		if (input.expectedDuplicateSha !== currentDuplicateSha) {
+			throw new DuplicateError(
+				409,
+				'The duplicate file changed since you opened this comparison — reload and try again'
+			);
+		}
+	}
+
 	if (input.action === 'keep_original') {
 		try {
 			await unlink(duplicateAbsPath);
@@ -460,14 +505,15 @@ export async function resolveDuplicate(
 			};
 		}
 
-		// promote_only: swap index ownership without deleting either file
+		// promote_only: swap index ownership without deleting either file,
+		// pinning the user's choice so future reconciles/watcher events respect it.
 		let oldSize = 0;
 		try {
 			oldSize = (await stat(canonicalAbsPath)).size;
 		} catch {
 			oldSize = 0;
 		}
-		upsertRestaurant(dupFile, { forcePromote: true });
+		upsertRestaurant(dupFile, { forcePromote: true, pinPromoted: true });
 		recordDuplicateFile({
 			filePath: canonicalAbsPath,
 			uuid: dup.uuid,

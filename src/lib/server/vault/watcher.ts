@@ -1,4 +1,5 @@
 import chokidar, { type FSWatcher } from 'chokidar';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { restaurantsDir, watchPollIntervalMs, watchPollingEnabled } from '../config';
@@ -108,7 +109,22 @@ async function handleAddOrChange(filePath: string) {
 	}
 }
 
-function handleUnlink(filePath: string) {
+/**
+ * True when an unlink looks like cloud eviction (`.Name.md.icloud` sibling
+ * exists) or a dropped mount (the restaurants root directory itself vanished).
+ * Exported for unit testing.
+ */
+export function isGuardedUnlink(filePath: string): boolean {
+	if (!existsSync(restaurantsDir())) return true;
+	const placeholder = path.join(path.dirname(filePath), `.${path.basename(filePath)}.icloud`);
+	return existsSync(placeholder);
+}
+
+export async function handleUnlink(filePath: string): Promise<void> {
+	if (isGuardedUnlink(filePath)) {
+		log.warn('Skipping watcher unlink (cloud eviction or missing vault root)', { filePath });
+		return;
+	}
 	// Record before the MOC early-return: a file deleted out from under us
 	// (Obsidian, Finder, another sync client) still has to reach sync clients as
 	// a deletion. Re-creating the path clears the tombstone on write.
@@ -116,7 +132,7 @@ function handleUnlink(filePath: string) {
 	if (isMocFile(filePath)) return;
 	noteEvent();
 	if (burstMode) return;
-	const removed = removeSingleFile(filePath);
+	const removed = await removeSingleFile(filePath);
 	if (removed) {
 		regenerateAllMocs().catch((err) =>
 			log.error('Failed to regenerate MOCs after unlink', { error: String(err) })
@@ -142,7 +158,7 @@ export function startWatcher(): FSWatcher {
 
 	watcher.on('add', (p) => void handleAddOrChange(p));
 	watcher.on('change', (p) => void handleAddOrChange(p));
-	watcher.on('unlink', handleUnlink);
+	watcher.on('unlink', (p) => void handleUnlink(p));
 	watcher.on('error', (err) => log.error('Watcher error', { error: String(err) }));
 	watcher.on('ready', () => log.info('Watcher ready'));
 

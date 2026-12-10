@@ -47,11 +47,22 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 	}
 
+	const expectedOriginalSha =
+		typeof body.expectedOriginalSha === 'string' && body.expectedOriginalSha.trim()
+			? body.expectedOriginalSha.trim()
+			: undefined;
+	const expectedDuplicateSha =
+		typeof body.expectedDuplicateSha === 'string' && body.expectedDuplicateSha.trim()
+			? body.expectedDuplicateSha.trim()
+			: undefined;
+
 	try {
 		const result = await resolveDuplicate({
 			duplicateRelPath,
 			action: action as DuplicateResolutionAction,
-			hunkChoices
+			hunkChoices,
+			expectedOriginalSha,
+			expectedDuplicateSha
 		});
 		return json(result);
 	} catch (err) {

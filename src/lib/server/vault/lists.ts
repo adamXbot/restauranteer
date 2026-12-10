@@ -147,7 +147,7 @@ export async function removeRestaurantFromList(
 	const fm: Frontmatter = { ...rf.frontmatter };
 	const key = listName.trim().toLowerCase();
 
-	const currentLists = Array.isArray(fm.lists) ? [...fm.lists] : [];
+	const currentLists = Array.isArray(fm.lists) ? fm.lists.map(String) : [];
 	const removedNames = currentLists.filter((l) => l.toLowerCase() === key);
 	const nextLists = currentLists.filter((l) => l.toLowerCase() !== key);
 
@@ -211,35 +211,63 @@ export async function renameList(
 	const oldKey = oldTrimmed.toLowerCase();
 	const newKey = cleaned.toLowerCase();
 
-	// Reject case-insensitive collision with another existing list.
-	if (oldKey !== newKey) {
-		const summaries = await getAllListSummaries();
-		const collision = summaries.find((s) => s.name.toLowerCase() === newKey);
-		if (collision) {
-			throw new ListCollisionError(`List "${cleaned}" already exists`);
-		}
-	}
-
 	// Capture old MOC metadata & shell status before mutating member files.
 	const foundOldMoc = await findMocFileForList(oldTrimmed);
 	const existingMeta = foundOldMoc?.meta ?? (await getListMetadata(oldTrimmed));
 	const wasManualShell = foundOldMoc?.createdManually ?? (await hasListShell(oldTrimmed));
 	const oldMocFile = foundOldMoc?.filePath ?? safeMocPath(oldTrimmed);
 
-	const members = getAllRestaurants().filter((r) =>
-		r.lists.some((l) => l.toLowerCase() === oldKey)
+	const allRestaurants = getAllRestaurants();
+	const members = allRestaurants.filter((r) =>
+		r.lists.some((l) => String(l).toLowerCase() === oldKey)
 	);
 
 	if (members.length === 0 && !foundOldMoc && !existingMeta && !wasManualShell) {
 		throw new ListNotFoundError(oldTrimmed);
 	}
 
+	// Reject case-insensitive collision with another existing list, UNLESS this
+	// looks like resuming a partially completed rename (target exists only from
+	// already-migrated members that have no separate unrelated MOC).
+	if (oldKey !== newKey) {
+		const summaries = await getAllListSummaries();
+		const collision = summaries.find((s) => s.name.toLowerCase() === newKey);
+		if (collision) {
+			const targetMoc = await findMocFileForList(cleaned);
+			const targetMembers = allRestaurants.filter((r) =>
+				r.lists.some((l) => String(l).toLowerCase() === newKey)
+			);
+			const oldMemberIds = new Set(members.map((m) => m.uuid));
+			const hasUnrelatedMembers = targetMembers.some((m) => !oldMemberIds.has(m.uuid));
+			// A genuine partial failure from `renameList` leaves `targetMoc == null`
+			// (MOC is written after members) and either `targetMembers` are all
+			// already migrated or share membership with `oldName`. If a separate
+			// target MOC already exists or unrelated lists exist, refuse collision.
+			const isResumablePartial =
+				targetMoc === null &&
+				members.length > 0 &&
+				targetMembers.length > 0 &&
+				!hasUnrelatedMembers;
+			if (!isResumablePartial) {
+				throw new ListCollisionError(`List "${cleaned}" already exists`);
+			}
+		}
+	}
+
+	// Pre-read and validate all member files before writing any file so an
+	// unreadable file cannot leave the rename halfway done.
+	const loadedMembers = await Promise.all(
+		members.map(async (member) => ({
+			member,
+			rf: await readRestaurant(member.file_path)
+		}))
+	);
+
 	const nowIso = new Date().toISOString();
-	for (const member of members) {
-		const rf = await readRestaurant(member.file_path);
+	for (const { member, rf } of loadedMembers) {
 		const fm: Frontmatter = { ...rf.frontmatter };
 
-		const origLists = Array.isArray(fm.lists) ? [...fm.lists] : [];
+		const origLists = Array.isArray(fm.lists) ? fm.lists.map(String) : [];
 		const nextLists: string[] = [];
 		const seen = new Set<string>();
 		for (const entry of origLists) {
@@ -278,9 +306,12 @@ export async function renameList(
 		await unlinkMocAndTombstone(oldMocFile);
 	}
 
-	// Write the new MOC with all migrated metadata and current members.
+	// Write the new MOC with all migrated metadata and current members,
+	// preserving `created_manually` even when the list has members.
 	if (existingMeta) {
-		await setListMetadata(cleaned, existingMeta);
+		await setListMetadata(cleaned, existingMeta, { createdManually: wasManualShell });
+	} else if (wasManualShell && members.length > 0) {
+		await setListMetadata(cleaned, {}, { createdManually: true });
 	} else if (members.length > 0) {
 		await writeMocForList(cleaned);
 	} else if (wasManualShell || foundOldMoc) {
@@ -296,6 +327,23 @@ export async function renameList(
 }
 
 /**
+ * Assert that a list exists (has at least one member or a MOC file on disk),
+ * throwing `ListNotFoundError` otherwise.
+ */
+export async function assertListExists(listName: string): Promise<void> {
+	const target = listName.trim();
+	if (!target) throw new ListNotFoundError(listName);
+	const key = target.toLowerCase();
+	const hasMember = getAllRestaurants().some((r) =>
+		r.lists.some((l) => String(l).toLowerCase() === key)
+	);
+	if (hasMember) return;
+	const found = await findMocFileForList(target);
+	if (found) return;
+	throw new ListNotFoundError(target);
+}
+
+/**
  * Delete a list: remove it from every member restaurant (never deleting any
  * restaurant!) and remove the list's MOC file + record a deletion tombstone.
  */
@@ -303,14 +351,18 @@ export async function deleteList(listName: string): Promise<{ removedFromCount: 
 	const target = listName.trim();
 	const key = target.toLowerCase();
 	const members = getAllRestaurants().filter((r) =>
-		r.lists.some((l) => l.toLowerCase() === key)
+		r.lists.some((l) => String(l).toLowerCase() === key)
 	);
+	const found = await findMocFileForList(target);
+	if (members.length === 0 && !found) {
+		throw new ListNotFoundError(target);
+	}
 
 	const nowIso = new Date().toISOString();
 	for (const member of members) {
 		const rf = await readRestaurant(member.file_path);
 		const fm: Frontmatter = { ...rf.frontmatter };
-		const origLists = Array.isArray(fm.lists) ? [...fm.lists] : [];
+		const origLists = Array.isArray(fm.lists) ? fm.lists.map(String) : [];
 		fm.lists = origLists.filter((l) => l.toLowerCase() !== key);
 
 		if (Array.isArray(fm.list_memberships)) {
@@ -329,7 +381,6 @@ export async function deleteList(listName: string): Promise<{ removedFromCount: 
 	const mocPaths = new Set<string>();
 	const direct = safeMocPath(target);
 	if (direct) mocPaths.add(direct);
-	const found = await findMocFileForList(target);
 	if (found) mocPaths.add(found.filePath);
 
 	for (const p of mocPaths) {

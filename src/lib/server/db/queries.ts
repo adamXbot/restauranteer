@@ -4,7 +4,13 @@ import path from 'node:path';
 import type { RestaurantFile } from '../vault/types';
 import { pickCanonical } from '../vault/syncConflictPattern';
 import { extractVisitsForIndex, summarizeBody, type VisitSummary } from '../vault/visit';
-import { recordDuplicateFile, removeDuplicateFileByPath } from './duplicateQueries';
+import {
+	clearPromotedCanonical,
+	getPromotedCanonical,
+	recordDuplicateFile,
+	removeDuplicateFileByPath,
+	setPromotedCanonical
+} from './duplicateQueries';
 import { getDb } from './schema';
 
 export type IndexedRestaurant = {
@@ -74,6 +80,8 @@ export type UpsertOutcome = 'upserted' | 'duplicate' | 'promoted';
 export type UpsertOptions = {
 	knownStems?: Set<string>;
 	forcePromote?: boolean;
+	/** Persist user's explicit canonical choice (used by `promote_only`). */
+	pinPromoted?: boolean;
 };
 
 function safeFileSize(filePath: string): number {
@@ -109,13 +117,17 @@ export function upsertRestaurant(rf: RestaurantFile, options?: UpsertOptions): U
 		if (options?.forcePromote) {
 			outcome = 'promoted';
 		} else if (existsSync(existing.file_path)) {
-			const winner = pickCanonical(
-				[
-					{ filePath: existing.file_path, mtime: existing.mtime },
-					{ filePath: rf.filePath, mtime: rf.mtime }
-				],
-				options?.knownStems
-			);
+			const pinnedPath = getPromotedCanonical(uuid);
+			const incumbentPinned = pinnedPath === existing.file_path;
+			const winner = incumbentPinned
+				? { filePath: existing.file_path, mtime: existing.mtime }
+				: pickCanonical(
+						[
+							{ filePath: existing.file_path, mtime: existing.mtime },
+							{ filePath: rf.filePath, mtime: rf.mtime }
+						],
+						options?.knownStems
+					);
 			if (winner && winner.filePath === existing.file_path) {
 				recordDuplicateFile({
 					filePath: rf.filePath,
@@ -271,6 +283,11 @@ export function upsertRestaurant(rf: RestaurantFile, options?: UpsertOptions): U
 		if (demotedIncumbent) {
 			recordDuplicateFile(demotedIncumbent);
 		}
+		if (options?.pinPromoted) {
+			setPromotedCanonical(uuid, rf.filePath);
+		} else if (options?.forcePromote) {
+			clearPromotedCanonical(uuid);
+		}
 	})();
 
 	return outcome;
@@ -299,6 +316,7 @@ export function deleteRestaurantByPath(filePath: string): string | null {
 	db.transaction(() => {
 		db.prepare('DELETE FROM restaurants_fts WHERE uuid = ?').run(row.uuid);
 		db.prepare('DELETE FROM restaurants WHERE uuid = ?').run(row.uuid);
+		clearPromotedCanonical(row.uuid);
 	})();
 	return row.uuid;
 }
@@ -386,7 +404,7 @@ export function getAllVisits(): IndexedVisit[] {
 		serviceRating: r.service_rating,
 		notesExcerpt: r.notes_excerpt,
 		photo: r.photo_path,
-		photoCount: typeof r.photo_count === 'number' ? r.photo_count : r.photo_path ? 1 : 0
+		photoCount: r.photo_count ?? 0
 	}));
 }
 

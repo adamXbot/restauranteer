@@ -6,6 +6,7 @@
 		restaurantName: string;
 		filename: string;
 		attachmentCount: number;
+		duplicateCount?: number;
 		lists: string[];
 		onDeleted?: () => void;
 		onClose?: () => void;
@@ -16,6 +17,7 @@
 		restaurantName,
 		filename,
 		attachmentCount,
+		duplicateCount = 0,
 		lists,
 		onDeleted,
 		onClose
@@ -113,6 +115,14 @@
 					<span class="text-primary">
 						{attachmentCount}
 						{attachmentCount === 1 ? 'file' : 'files'} (photos &amp; thumbnails)
+					</span>
+				</li>
+			{/if}
+			{#if duplicateCount > 0}
+				<li class="flex items-baseline gap-2">
+					<span class="shrink-0 text-tertiary">Duplicates:</span>
+					<span class="text-primary">
+						{duplicateCount} duplicate {duplicateCount === 1 ? 'copy' : 'copies'} sharing this ID
 					</span>
 				</li>
 			{/if}

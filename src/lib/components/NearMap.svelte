@@ -741,7 +741,10 @@
 			radiusIdx = saved.radiusIdx;
 			ratingIdx = saved.ratingIdx;
 			cuisines = Array.isArray(saved.cuisines) ? saved.cuisines : [];
-			lists = Array.isArray(saved.lists) ? saved.lists : [];
+			const validLists = new Set(allLists.map((l) => l.toLowerCase()));
+			lists = Array.isArray(saved.lists)
+				? saved.lists.filter((l) => typeof l === 'string' && validLists.has(l.toLowerCase()))
+				: [];
 			attributeFilter = saved.attributeFilter ?? {};
 			results = Array.isArray(saved.results) ? saved.results : [];
 		}
@@ -843,7 +846,7 @@
 	>
 		{cuisines.length === 0 ? 'Cuisine: any' : `Cuisine: ${cuisines.length}`}
 	</button>
-	{#if allLists.length > 0}
+	{#if allLists.length > 0 || lists.length > 0}
 		<button
 			type="button"
 			onclick={() => (pickingLists = true)}

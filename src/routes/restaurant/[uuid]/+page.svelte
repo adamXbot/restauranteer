@@ -748,6 +748,7 @@
 		restaurantName={data.name}
 		filename={data.filename}
 		attachmentCount={data.attachmentCount}
+		duplicateCount={data.duplicateCount}
 		lists={data.lists}
 		onDeleted={() => {
 			deletingRestaurant = false;

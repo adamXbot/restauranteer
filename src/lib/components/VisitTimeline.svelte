@@ -1,4 +1,5 @@
 <script lang="ts" generics="V extends { index: number; date: string; meal: string | null; rating: number | null; excerpt: string | null; html: string }">
+	import { untrack } from 'svelte';
 	import VisitArticle from './VisitArticle.svelte';
 
 	type Props = {
@@ -11,10 +12,13 @@
 	let { visits, uuid, dishPhotosCollapsed = false, initialExpandedIndex = null, onShare }: Props = $props();
 
 	let expanded = $state<Set<number>>(new Set());
+	let appliedInitialIndex = $state<number | null>(null);
 	$effect(() => {
-		if (initialExpandedIndex !== null && !expanded.has(initialExpandedIndex)) {
-			const next = new Set(expanded);
-			next.add(initialExpandedIndex);
+		const target = initialExpandedIndex;
+		if (target !== null && target !== untrack(() => appliedInitialIndex)) {
+			appliedInitialIndex = target;
+			const next = new Set(untrack(() => expanded));
+			next.add(target);
 			expanded = next;
 		}
 	});

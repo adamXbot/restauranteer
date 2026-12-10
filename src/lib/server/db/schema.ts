@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
-import { dbPath } from '../config';
+import { config, dbPath } from '../config';
 import { log } from '../log';
 
 let db: Database.Database | null = null;
@@ -202,10 +202,49 @@ const MIGRATIONS: string[] = [
 	`
 ];
 
+/**
+ * If the configured `dbPath()` points outside the legacy vault-internal
+ * location (`{vault}/.restauranteer/index.db`) and does not exist yet, while
+ * the legacy database DOES exist, copy the legacy database safely via SQLite
+ * `VACUUM INTO` so `sync_tombstones`, `link_inbox`, and conflict logs survive
+ * upgrading to `RESTAURANTEER_STATE_DIR` / `RESTAURANTEER_INDEX_PATH`.
+ * The legacy file is left untouched as a backup.
+ */
+function migrateLegacyDbIfNeeded(targetPath: string): void {
+	const legacyPath = path.join(config.vaultPath, '.restauranteer', 'index.db');
+	if (path.resolve(targetPath) === path.resolve(legacyPath)) return;
+	if (existsSync(targetPath) || !existsSync(legacyPath)) return;
+
+	let legacyHandle: Database.Database | null = null;
+	try {
+		legacyHandle = new Database(legacyPath);
+		const escapedTarget = targetPath.replace(/'/g, "''");
+		legacyHandle.exec(`VACUUM INTO '${escapedTarget}'`);
+		log.info('Migrated legacy SQLite index to isolated state path', {
+			from: legacyPath,
+			to: targetPath
+		});
+	} catch (err) {
+		log.warn('Failed to migrate legacy SQLite index — starting fresh at state path', {
+			from: legacyPath,
+			to: targetPath,
+			error: String(err)
+		});
+		try {
+			if (existsSync(targetPath)) unlinkSync(targetPath);
+		} catch {
+			// ignore partial file cleanup errors
+		}
+	} finally {
+		legacyHandle?.close();
+	}
+}
+
 export function getDb(): Database.Database {
 	if (db) return db;
 	const p = dbPath();
 	mkdirSync(path.dirname(p), { recursive: true });
+	migrateLegacyDbIfNeeded(p);
 	const handle = new Database(p);
 	handle.pragma('journal_mode = WAL');
 	handle.pragma('foreign_keys = ON');

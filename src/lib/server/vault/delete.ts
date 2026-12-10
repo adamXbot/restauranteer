@@ -1,12 +1,15 @@
 import path from 'node:path';
-import { lstat, readdir, rm, unlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { lstat, readdir, rmdir, unlink } from 'node:fs/promises';
 import { attachmentsDir, restaurantsDir } from '../config';
-import { deleteRestaurantByPath, getRestaurantByUuid } from '../db/queries';
+import { getDuplicateFilesForUuid } from '../db/duplicateQueries';
+import { deleteRestaurantByPath, getAllRestaurants, getRestaurantByUuid } from '../db/queries';
 import { getDb } from '../db/schema';
 import { log } from '../log';
 import { recordVaultDeletion } from '../sync/tombstones';
 import { writeMocForList } from './moc';
-import { slugFromFilePath } from './visit';
+import { readRestaurant } from './reader';
+import { extractImagePaths, slugFromFilePath } from './visit';
 
 export class RestaurantNotFoundError extends Error {
 	constructor(uuid: string) {
@@ -21,6 +24,7 @@ export type DeleteRestaurantResult = {
 	filePath: string;
 	attachmentsDir: string | null;
 	removedAttachments: number;
+	removedDuplicates: number;
 	affectedLists: string[];
 };
 
@@ -58,47 +62,127 @@ export function attachmentFolderForRestaurant(filePath: string, _uuid?: string):
 	return resolved;
 }
 
-async function collectFilesRecursively(dir: string): Promise<string[]> {
-	let entries;
-	try {
-		entries = await readdir(dir, { withFileTypes: true });
-	} catch (err) {
-		const e = err as NodeJS.ErrnoException;
-		if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return [];
-		throw err;
+function resolveAttachmentPath(rawRel: string): string | null {
+	const normalized = rawRel.trim().replace(/^\/+/, '');
+	if (!normalized.startsWith('_attachments/')) return null;
+	const subRel = normalized.slice('_attachments/'.length);
+	if (!subRel || subRel.includes('\0')) return null;
+	const attachRoot = path.resolve(attachmentsDir());
+	const resolved = path.resolve(attachRoot, subRel);
+	if (resolved === attachRoot || !resolved.startsWith(attachRoot + path.sep)) {
+		return null;
 	}
-	const files: string[] = [];
-	for (const entry of entries) {
-		const full = path.join(dir, entry.name);
-		if (entry.isDirectory()) {
-			// `Dirent.isDirectory()` is false for symlinks, so this never follows
-			// a symlink outside the restaurant's attachment folder.
-			const nested = await collectFilesRecursively(full);
-			files.push(...nested);
-		} else if (entry.isFile() || entry.isSymbolicLink()) {
-			files.push(full);
-		}
-	}
-	return files;
+	return resolved;
+}
+
+function thumbSiblingOf(absPath: string): string | null {
+	const thumb = absPath.replace(/\.([a-zA-Z0-9]+)$/, '.thumb.$1');
+	return thumb !== absPath ? thumb : null;
 }
 
 /**
- * Count files inside the restaurant's own `_attachments/<folder>/` directory.
+ * Extract all absolute `_attachments/...` file paths (plus their `.thumb.*`
+ * siblings if present on disk) referenced by a restaurant's markdown body and
+ * `featured_image` frontmatter field.
+ */
+function extractReferencedAttachmentPaths(
+	body: string,
+	frontmatter: Record<string, unknown>
+): Set<string> {
+	const out = new Set<string>();
+	const candidates = extractImagePaths(body);
+	if (typeof frontmatter.featured_image === 'string') {
+		candidates.push(frontmatter.featured_image);
+	}
+	for (const raw of candidates) {
+		const abs = resolveAttachmentPath(raw);
+		if (!abs) continue;
+		out.add(abs);
+		const thumb = thumbSiblingOf(abs);
+		if (thumb) out.add(thumb);
+	}
+	return out;
+}
+
+async function collectReferencedByFiles(filePaths: string[]): Promise<Set<string>> {
+	const out = new Set<string>();
+	for (const fp of filePaths) {
+		try {
+			const rf = await readRestaurant(fp);
+			for (const p of extractReferencedAttachmentPaths(rf.body, rf.frontmatter)) {
+				out.add(p);
+			}
+		} catch {
+			// Missing or unreadable file — skip
+		}
+	}
+	return out;
+}
+
+async function collectAttachmentsReferencedByOthers(excludeUuid: string): Promise<Set<string>> {
+	const otherPaths: string[] = [];
+	for (const r of getAllRestaurants()) {
+		if (r.uuid === excludeUuid) continue;
+		otherPaths.push(r.file_path);
+		for (const d of getDuplicateFilesForUuid(r.uuid)) {
+			otherPaths.push(d.filePath);
+		}
+	}
+	return collectReferencedByFiles(otherPaths);
+}
+
+/**
+ * Resolve the exclusive attachment files owned by `uuid` (referenced by this
+ * restaurant or its duplicate copies, NOT referenced by any other indexed
+ * restaurant, and currently existing on disk inside `_attachments/`).
+ */
+async function ownedAttachmentFiles(filePath: string, uuid: string): Promise<string[]> {
+	const ownFiles = [filePath, ...getDuplicateFilesForUuid(uuid).map((d) => d.filePath)];
+	const ownRefs = await collectReferencedByFiles(ownFiles);
+	if (ownRefs.size === 0) return [];
+
+	const otherRefs = await collectAttachmentsReferencedByOthers(uuid);
+	const attachRoot = path.resolve(attachmentsDir());
+	const owned: string[] = [];
+	for (const abs of ownRefs) {
+		if (otherRefs.has(abs)) continue;
+		if (!abs.startsWith(attachRoot + path.sep)) continue;
+		if (existsSync(abs)) {
+			owned.push(abs);
+		}
+	}
+	return owned;
+}
+
+/**
+ * Count attachment files exclusively referenced by this restaurant (photos &
+ * thumbnails) that will be removed if the restaurant is deleted.
  */
 export async function countRestaurantAttachments(
 	filePath: string,
 	uuid: string
 ): Promise<number> {
-	const dir = attachmentFolderForRestaurant(filePath, uuid);
-	if (!dir) return 0;
-	const files = await collectFilesRecursively(dir);
-	return files.length;
+	const owned = await ownedAttachmentFiles(filePath, uuid);
+	return owned.length;
 }
 
-async function directoryExists(dir: string): Promise<boolean> {
+async function removeEmptyDirIfContained(dir: string): Promise<boolean> {
+	const attachRoot = path.resolve(attachmentsDir());
+	const resolved = path.resolve(dir);
+	if (
+		resolved === attachRoot ||
+		!resolved.startsWith(attachRoot + path.sep) ||
+		path.dirname(resolved) !== attachRoot
+	) {
+		return false;
+	}
 	try {
-		const stats = await lstat(dir);
-		return stats.isDirectory();
+		const stats = await lstat(resolved);
+		if (!stats.isDirectory()) return false;
+		const remaining = await readdir(resolved);
+		if (remaining.length > 0) return false;
+		await rmdir(resolved);
+		return true;
 	} catch {
 		return false;
 	}
@@ -106,14 +190,19 @@ async function directoryExists(dir: string): Promise<boolean> {
 
 /**
  * Delete a restaurant from the vault and SQLite index:
- * 1. Unlink its markdown file (`ENOENT` tolerated) and record a sync tombstone.
- * 2. Best-effort remove its own `_attachments/<folder>/` directory (with strict
- *    containment checks so the shared `_attachments/` root is never touched),
- *    recording a sync tombstone for each removed file.
- * 3. Delete its index rows (`restaurants`, `restaurants_fts`, cascaded `tags`,
+ * 1. Collect attachment paths exclusively referenced by this restaurant (and
+ *    any duplicate copies sharing its uuid) BEFORE unlinking notes.
+ * 2. Unlink its canonical markdown file AND any duplicate-id files on disk
+ *    (`ENOENT` tolerated) and record sync tombstones so sync clients delete
+ *    them and future reconciles cannot resurrect the entry.
+ * 3. Best-effort remove only attachment files exclusively referenced by this
+ *    restaurant (so shared slug folders like `Sushi.md` + `Sushi 寿司.md` or
+ *    post-rename folders NEVER lose another restaurant's photos), recording a
+ *    sync tombstone per removed file, and prune any now-empty subfolder.
+ * 4. Delete index rows (`restaurants`, `restaurants_fts`, cascaded `tags`,
  *    `lists`, `visits`, `article_urls`, plus `photo_url_cache` and
  *    `duplicate_files`).
- * 4. Regenerate MOC files for every list it belonged to.
+ * 5. Regenerate MOC files for every list it belonged to.
  */
 export async function deleteRestaurant(uuid: string): Promise<DeleteRestaurantResult> {
 	const indexed = getRestaurantByUuid(uuid);
@@ -133,8 +222,12 @@ export async function deleteRestaurant(uuid: string): Promise<DeleteRestaurantRe
 		throw new Error(`Refusing to delete file outside restaurants directory: ${filePath}`);
 	}
 
-	// 1. Remove the markdown file (ENOENT tolerated so externally-deleted notes
-	//    still get cleaned out of the index and tombstoned).
+	// Capture duplicate copies and exclusively-owned attachments before unlinking notes.
+	const duplicates = getDuplicateFilesForUuid(uuid);
+	const attachmentsToDelete = await ownedAttachmentFiles(resolvedFile, uuid);
+
+	// 1. Remove the canonical markdown file (ENOENT tolerated so externally-deleted
+	//    notes still get cleaned out of the index and tombstoned).
 	try {
 		await unlink(resolvedFile);
 	} catch (err) {
@@ -143,49 +236,65 @@ export async function deleteRestaurant(uuid: string): Promise<DeleteRestaurantRe
 	}
 	recordVaultDeletion(resolvedFile, sha256);
 
-	// 2. Best-effort removal of the restaurant's own attachment subfolder.
-	const attachDir = attachmentFolderForRestaurant(resolvedFile, uuid);
+	// 2. Remove and tombstone any duplicate-id copies on disk so reconcile cannot
+	//    resurrect the deleted restaurant.
+	let removedDuplicates = 0;
+	for (const dup of duplicates) {
+		const resolvedDup = path.resolve(dup.filePath);
+		if (!resolvedDup.startsWith(root + path.sep) || resolvedDup === resolvedFile) continue;
+		try {
+			await unlink(resolvedDup);
+			removedDuplicates++;
+		} catch (err) {
+			const e = err as NodeJS.ErrnoException;
+			if (e.code !== 'ENOENT') {
+				log.warn('Failed to unlink duplicate restaurant copy during delete', {
+					uuid,
+					file: resolvedDup,
+					error: String(err)
+				});
+				continue;
+			}
+		}
+		recordVaultDeletion(resolvedDup, dup.sha256 || null);
+	}
+
+	// 3. Best-effort removal of exclusively-owned attachments + empty folder cleanup.
 	let removedAttachments = 0;
 	let removedAttachDir: string | null = null;
-	if (attachDir) {
-		const attachRoot = path.resolve(attachmentsDir());
-		const isContainedSubfolder =
-			attachDir !== attachRoot &&
-			attachDir.startsWith(attachRoot + path.sep) &&
-			path.dirname(attachDir) === attachRoot;
-		if (isContainedSubfolder && (await directoryExists(attachDir))) {
-			try {
-				const files = await collectFilesRecursively(attachDir);
-				for (const file of files) {
-					const resolvedAttachFile = path.resolve(file);
-					if (!resolvedAttachFile.startsWith(attachDir + path.sep)) continue;
-					try {
-						await unlink(resolvedAttachFile);
-						recordVaultDeletion(resolvedAttachFile);
-						removedAttachments++;
-					} catch (err) {
-						log.warn('Failed to unlink restaurant attachment', {
-							uuid,
-							file: resolvedAttachFile,
-							error: String(err)
-						});
-					}
-				}
-				await rm(attachDir, { recursive: true, force: true });
-				if (removedAttachments > 0) {
-					removedAttachDir = attachDir;
-				}
-			} catch (err) {
-				log.warn('Failed to remove restaurant attachments directory', {
+	const touchedDirs = new Set<string>();
+	const attachRoot = path.resolve(attachmentsDir());
+
+	for (const file of attachmentsToDelete) {
+		const resolvedAttachFile = path.resolve(file);
+		if (!resolvedAttachFile.startsWith(attachRoot + path.sep)) continue;
+		try {
+			await unlink(resolvedAttachFile);
+			recordVaultDeletion(resolvedAttachFile);
+			removedAttachments++;
+			touchedDirs.add(path.dirname(resolvedAttachFile));
+		} catch (err) {
+			const e = err as NodeJS.ErrnoException;
+			if (e.code !== 'ENOENT') {
+				log.warn('Failed to unlink restaurant attachment', {
 					uuid,
-					attachDir,
+					file: resolvedAttachFile,
 					error: String(err)
 				});
 			}
 		}
 	}
 
-	// 3. Remove index rows (tags, lists, visits, article_urls cascade from restaurants).
+	const primaryFolder = attachmentFolderForRestaurant(resolvedFile, uuid);
+	if (primaryFolder) touchedDirs.add(primaryFolder);
+	for (const dir of touchedDirs) {
+		const removedEmpty = await removeEmptyDirIfContained(dir);
+		if (removedEmpty && removedAttachments > 0 && !removedAttachDir) {
+			removedAttachDir = dir;
+		}
+	}
+
+	// 4. Remove index rows (tags, lists, visits, article_urls cascade from restaurants).
 	const removedUuid = deleteRestaurantByPath(filePath);
 	const db = getDb();
 	db.transaction(() => {
@@ -204,7 +313,7 @@ export async function deleteRestaurant(uuid: string): Promise<DeleteRestaurantRe
 		}
 	})();
 
-	// 4. Regenerate MOCs for all lists this restaurant belonged to.
+	// 5. Regenerate MOCs for all lists this restaurant belonged to.
 	for (const listName of lists) {
 		await writeMocForList(listName);
 	}
@@ -215,6 +324,7 @@ export async function deleteRestaurant(uuid: string): Promise<DeleteRestaurantRe
 		filePath,
 		attachmentsDir: removedAttachDir,
 		removedAttachments,
+		removedDuplicates,
 		affectedLists: lists
 	};
 }

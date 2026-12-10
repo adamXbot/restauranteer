@@ -1,6 +1,7 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
+	assertListExists,
 	deleteList,
 	ListCollisionError,
 	ListNotFoundError,
@@ -58,6 +59,8 @@ export const PATCH: RequestHandler = async ({ params, request }) => {
 			renamed = res.name !== currentName;
 			currentName = res.name;
 			updatedCount = res.updatedCount;
+		} else {
+			await assertListExists(currentName);
 		}
 
 		if (hasIcon) {
@@ -96,8 +99,9 @@ export const DELETE: RequestHandler = async ({ params }) => {
 		const result = await deleteList(params.name);
 		return json({ ok: true, ...result });
 	} catch (e) {
+		if (e instanceof ListNotFoundError) throw error(404, e.message);
 		const msg = e instanceof Error ? e.message : String(e);
 		log.error('Delete list failed', { list: params.name, error: msg });
-		throw error(500, msg);
+		throw error(500, 'Failed to delete list');
 	}
 };

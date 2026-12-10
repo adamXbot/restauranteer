@@ -31,7 +31,15 @@
 	function apply() {
 		onApply?.([...selected].sort((a, b) => a.localeCompare(b)));
 	}
+
+	function handleKeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape') {
+			onClose?.();
+		}
+	}
 </script>
+
+<svelte:window onkeydown={handleKeydown} />
 
 <div
 	class="fixed inset-0 z-40 flex flex-col justify-end bg-overlay"

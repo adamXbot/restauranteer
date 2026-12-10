@@ -125,6 +125,8 @@ describe('deleteRestaurant', () => {
 				'**Rating:** 5/5  ',
 				'',
 				'Unforgettable woodfired sourdough and lively atmosphere.',
+				'',
+				'![](_attachments/etta/20260615-190000-1.jpg)',
 				''
 			].join('\n')
 		});
@@ -269,5 +271,65 @@ describe('deleteRestaurant', () => {
 		expect(existsSync(m.config.attachmentsDir())).toBe(true);
 		expect(existsSync(siblingPhoto)).toBe(true);
 		expect(existsSync(loosePhoto)).toBe(true);
+	});
+
+	it('preserves another restaurant’s photos when two restaurants share an attachment slug', async () => {
+		const sharedDir = path.join(m.config.attachmentsDir(), 'sushi');
+		mkdirSync(sharedDir, { recursive: true });
+		const photoA = path.join(sharedDir, 'photo-a.jpg');
+		const thumbA = path.join(sharedDir, 'photo-a.thumb.jpg');
+		const photoB = path.join(sharedDir, 'photo-b.jpg');
+		const thumbB = path.join(sharedDir, 'photo-b.thumb.jpg');
+		writeFileSync(photoA, 'a-bytes');
+		writeFileSync(thumbA, 'a-thumb');
+		writeFileSync(photoB, 'b-bytes');
+		writeFileSync(thumbB, 'b-thumb');
+
+		await seedRestaurant({
+			uuid: 'uuid-sushi-a',
+			filename: 'Sushi.md',
+			name: 'Sushi',
+			body: '# Sushi\n\n## Visits\n\n### 2026-06-01 — Lunch\n\n![](_attachments/sushi/photo-a.jpg)\n'
+		});
+		await seedRestaurant({
+			uuid: 'uuid-sushi-b',
+			filename: 'Sushi 寿司.md',
+			name: 'Sushi 寿司',
+			body: '# Sushi 寿司\n\n## Visits\n\n### 2026-06-02 — Dinner\n\n![](_attachments/sushi/photo-b.jpg)\n'
+		});
+
+		const result = await m.del.deleteRestaurant('uuid-sushi-a');
+		expect(result.removedAttachments).toBe(2);
+		expect(existsSync(photoA)).toBe(false);
+		expect(existsSync(thumbA)).toBe(false);
+		// Second restaurant's photos in the same slug folder MUST survive untouched.
+		expect(existsSync(photoB)).toBe(true);
+		expect(existsSync(thumbB)).toBe(true);
+		expect(existsSync(sharedDir)).toBe(true);
+	});
+
+	it('deletes and tombstones duplicate-id copies so reconcile cannot resurrect the restaurant', async () => {
+		const { filePath: origPath } = await seedRestaurant({
+			uuid: 'uuid-dup-del',
+			filename: 'Bar.md',
+			name: 'Bar'
+		});
+		const copyPath = path.join(m.config.restaurantsDir(), 'Bar (conflicted copy 2026-07-26).md');
+		writeFileSync(copyPath, readFileSync(origPath, 'utf8'));
+
+		const reconciler = await import('../../src/lib/server/vault/reconciler');
+		await reconciler.fullReconcile();
+		expect(m.queries.getRestaurantByUuid('uuid-dup-del')?.file_path).toBe(origPath);
+
+		const result = await m.del.deleteRestaurant('uuid-dup-del');
+		expect(result.removedDuplicates).toBe(1);
+		expect(existsSync(origPath)).toBe(false);
+		expect(existsSync(copyPath)).toBe(false);
+		expect(
+			m.tombstones.getTombstone('Restaurants/Bar (conflicted copy 2026-07-26).md')
+		).not.toBeNull();
+
+		await reconciler.fullReconcile();
+		expect(m.queries.getRestaurantByUuid('uuid-dup-del')).toBeNull();
 	});
 });

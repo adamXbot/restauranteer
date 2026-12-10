@@ -586,7 +586,7 @@ export function extractVisitsForIndex(body: string): IndexedVisitFields[] {
 			qualityRating: fields.qualityRating,
 			serviceRating: fields.serviceRating,
 			notesExcerpt: fields.notes ? fields.notes.slice(0, NOTES_EXCERPT_LEN) : null,
-			photo: v.photoPaths[0] ?? null,
+			photo: v.photoPaths[0] ?? [...uniquePhotos][0] ?? null,
 			photoCount: uniquePhotos.size
 		};
 	});

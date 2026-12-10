@@ -1,4 +1,4 @@
-import { getDb } from './schema';
+import { deleteMeta, getDb, getMeta, setMeta } from './schema';
 
 export type DuplicateFileInput = {
 	filePath: string;
@@ -117,6 +117,42 @@ export function getDuplicateFileByPath(filePath: string): DuplicateFileRecord | 
 		)
 		.get(filePath) as DuplicateJoinRow | undefined;
 	return row ? mapRow(row) : null;
+}
+
+export function getDuplicateFilesForUuid(uuid: string): DuplicateFileRecord[] {
+	const db = getDb();
+	const rows = db
+		.prepare(
+			`SELECT d.file_path,
+			        d.uuid,
+			        d.detected_at,
+			        d.mtime,
+			        d.sha256,
+			        d.size,
+			        r.name AS restaurant_name,
+			        r.file_path AS canonical_path,
+			        r.mtime AS canonical_mtime
+			 FROM duplicate_files d
+			 LEFT JOIN restaurants r ON r.uuid = d.uuid
+			 WHERE d.uuid = ?
+			 ORDER BY d.detected_at ASC, d.file_path ASC`
+		)
+		.all(uuid) as DuplicateJoinRow[];
+	return rows.map(mapRow);
+}
+
+const PROMOTED_META_PREFIX = 'promoted_canonical:';
+
+export function setPromotedCanonical(uuid: string, filePath: string): void {
+	setMeta(`${PROMOTED_META_PREFIX}${uuid}`, filePath);
+}
+
+export function getPromotedCanonical(uuid: string): string | null {
+	return getMeta(`${PROMOTED_META_PREFIX}${uuid}`);
+}
+
+export function clearPromotedCanonical(uuid: string): void {
+	deleteMeta(`${PROMOTED_META_PREFIX}${uuid}`);
 }
 
 export function getDuplicateFileCount(): number {

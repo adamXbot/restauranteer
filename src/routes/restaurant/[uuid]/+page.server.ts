@@ -3,6 +3,7 @@ import { error } from '@sveltejs/kit';
 import { marked } from 'marked';
 import type { PageServerLoad } from './$types';
 import { getRestaurantByUuid } from '$lib/server/db/queries';
+import { getDuplicateFilesForUuid } from '$lib/server/db/duplicateQueries';
 import { readRestaurant } from '$lib/server/vault/reader';
 import {
 	deriveVisitRating,
@@ -123,6 +124,7 @@ export const load: PageServerLoad = async ({ params, url }) => {
 	const attributeAnswers = cleanAnswers(fm.attributes as Record<string, AttributeValue> | undefined);
 
 	const attachmentCount = await countRestaurantAttachments(indexed.file_path, indexed.uuid);
+	const duplicateCount = getDuplicateFilesForUuid(indexed.uuid).length;
 
 	return {
 		uuid: indexed.uuid,
@@ -130,6 +132,7 @@ export const load: PageServerLoad = async ({ params, url }) => {
 		filePath: indexed.file_path,
 		filename: path.basename(indexed.file_path),
 		attachmentCount,
+		duplicateCount,
 		obsidianUri: obsidianUri(indexed.file_path),
 		frontmatter: fm,
 		body,

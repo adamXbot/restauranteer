@@ -23,9 +23,10 @@ services:
       - PORT=3000
       - HOST=0.0.0.0
       # Keep derived state (SQLite index + temp files) in the local /state volume
-      # above instead of inside /data. Clear in .env if migrating an existing deploy
-      # whose index still lives at /data/.restauranteer/index.db.
-      - RESTAURANTEER_STATE_DIR=${RESTAURANTEER_STATE_DIR:-/state}
+      # above instead of inside /data. Existing deployments automatically migrate
+      # `/data/.restauranteer/index.db` into `/state/index.db` on first boot; set
+      # `RESTAURANTEER_STATE_DIR=` (empty) in .env to keep the legacy location.
+      - RESTAURANTEER_STATE_DIR=${RESTAURANTEER_STATE_DIR-/state}
       # Enable polling-based file watching on macOS Docker Desktop (VirtioFS),
       # network mounts, or cloud-synced vaults (iCloud/Syncthing/Dropbox) where
       # native inotify events can be dropped.

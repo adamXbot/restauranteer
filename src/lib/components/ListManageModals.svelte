@@ -34,8 +34,11 @@
 	let iconInput = $state('');
 	let saving = $state(false);
 	let err = $state<string | null>(null);
+	let lastMode = $state<ListModalMode>(null);
 
 	$effect(() => {
+		if (mode === lastMode) return;
+		lastMode = mode;
 		if (mode === 'rename') {
 			renameInput = listName;
 			err = null;

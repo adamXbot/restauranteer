@@ -377,10 +377,20 @@
 		}
 	}
 
-	async function runReconcile() {
+	async function runReconcile(force = false) {
+		if (
+			force &&
+			!confirm(
+				'Force reconcile will prune missing files from the index even though the safety guard paused pruning. Make sure your vault mount/sync is healthy first. Continue?'
+			)
+		) {
+			return;
+		}
 		busyReconcile = true;
 		try {
-			const res = await fetch('/api/admin/reconcile', { method: 'POST' });
+			const res = await fetch(force ? '/api/admin/reconcile?force=1' : '/api/admin/reconcile', {
+				method: 'POST'
+			});
 			if (!res.ok) {
 				lastMsg = `Reconcile failed: ${res.status}`;
 			} else {
@@ -431,8 +441,16 @@
 {/if}
 
 {#if data.reconcileWarning}
-	<div class="mx-5 mt-2 rounded-xl border border-warning/50 bg-warning/10 px-3 py-2 text-xs text-warning">
-		{data.reconcileWarning}
+	<div class="mx-5 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/50 bg-warning/10 px-3 py-2 text-xs text-warning">
+		<span class="min-w-0 flex-1">{data.reconcileWarning}</span>
+		<button
+			type="button"
+			onclick={() => runReconcile(true)}
+			disabled={busyReconcile}
+			class="shrink-0 rounded-lg border border-warning/50 bg-warning/15 px-2.5 py-1 text-[11px] font-medium text-warning disabled:opacity-50"
+		>
+			{busyReconcile ? 'Reconciling…' : 'Force reconcile'}
+		</button>
 	</div>
 {/if}
 
@@ -874,10 +892,18 @@
 					</div>
 					<div class="flex justify-between gap-2">
 						<dt class="text-tertiary">Index &amp; tmp</dt>
-						<dd class="text-right text-xs" class:text-success={data.derivedState.allIsolated} class:text-warning={!data.derivedState.allIsolated}>
-							{data.derivedState.allIsolated
-								? 'Isolated outside vault'
-								: 'Inside vault (set RESTAURANTEER_STATE_DIR)'}
+						<dd
+							class="text-right text-xs"
+							class:text-success={data.derivedState.dbIsolated}
+							class:text-warning={!data.derivedState.dbIsolated}
+						>
+							{#if data.derivedState.allIsolated && !data.derivedState.exdevFallbackActive}
+								Isolated outside vault
+							{:else if data.derivedState.dbIsolated}
+								Index isolated · temp uses same-dir atomic rename
+							{:else}
+								Inside vault (set RESTAURANTEER_STATE_DIR)
+							{/if}
 						</dd>
 					</div>
 					<div class="flex justify-between gap-2">
@@ -931,7 +957,7 @@
 				</div>
 				<button
 					type="button"
-					onclick={runReconcile}
+					onclick={() => runReconcile(false)}
 					disabled={busyReconcile}
 					class="w-full rounded-xl border border-line bg-panel/60 px-4 py-2 text-sm text-primary disabled:opacity-50"
 				>

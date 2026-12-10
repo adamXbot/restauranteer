@@ -1,4 +1,5 @@
 import { env } from '$env/dynamic/private';
+import { statSync } from 'node:fs';
 import path from 'node:path';
 
 export const config = {
@@ -70,11 +71,23 @@ export function dbPath(): string {
 	return path.join(config.vaultPath, '.restauranteer', 'index.db');
 }
 
+function areOnDifferentDevices(a: string, b: string): boolean {
+	try {
+		return statSync(a).dev !== statSync(b).dev;
+	} catch {
+		return false;
+	}
+}
+
 export function derivedStateStatus(): DerivedStateStatus {
 	const db = dbPath();
 	const tmp = tmpDir();
 	const dbIsolated = isPathOutsideVault(db);
-	const tmpIsolated = isPathOutsideVault(tmp);
+	// If `tmpDir()` is on a different filesystem from the vault, POSIX rename
+	// hits EXDEV and writes fall back to same-directory temp files inside the
+	// vault — report `tmpIsolated` truthfully as false in that case.
+	const tmpIsolated =
+		isPathOutsideVault(tmp) && !areOnDifferentDevices(tmp, restaurantsDir());
 	return {
 		dbPath: db,
 		tmpDir: tmp,

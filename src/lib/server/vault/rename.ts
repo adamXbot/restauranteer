@@ -49,7 +49,9 @@ export async function renameRestaurant(uuid: string, newName: string): Promise<R
 	// Write the new file before unlinking the old one so the SQLite row is
 	// already pointing at newPath when the watcher's unlink echo for oldPath
 	// arrives (deleteRestaurantByPath then finds no row at oldPath and no-ops).
-	await saveRestaurant(newPath, newFm, rf.body, { affectedLists: lists });
+	// `forcePromote: true` ensures incumbent protection never classifies the
+	// newly written target path as a duplicate of the still-present old path.
+	await saveRestaurant(newPath, newFm, rf.body, { affectedLists: lists, forcePromote: true });
 	await unlink(oldPath);
 	// Sync clients see the rename as delete-old + create-new; without the
 	// tombstone they would re-upload the old file on the next pass.

@@ -169,7 +169,9 @@
 		try {
 			const payload: Record<string, unknown> = {
 				duplicateRelPath: comp.duplicate.relPath,
-				action
+				action,
+				expectedOriginalSha: comp.originalSha ?? undefined,
+				expectedDuplicateSha: comp.duplicateSha ?? undefined
 			};
 			if (action === 'merge') {
 				payload.hunkChoices = hunkChoices;

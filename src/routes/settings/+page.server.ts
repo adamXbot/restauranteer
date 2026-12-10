@@ -7,6 +7,7 @@ import { cacheStats } from '$lib/server/providers/cache';
 import { getDb, getMeta } from '$lib/server/db/schema';
 import { getDuplicateFileCount } from '$lib/server/db/duplicateQueries';
 import { getConflictLog } from '$lib/server/vault/conflictLog';
+import { hasObservedExdevFallback } from '$lib/server/vault/writer';
 import { getPreferences, adoptSettingsFileIfMissing } from '$lib/server/preferences';
 import { syncTokens } from '$lib/server/sync/auth';
 import { getDistinctLists, getDistinctCuisines } from '$lib/server/db/queries';
@@ -138,7 +139,10 @@ export const load: PageServerLoad = async ({ url }) => {
 		lastReconcile: getMeta('last_reconcile'),
 		dirtyShutdown: getMeta('reconcile_in_progress') === '1',
 		reconcileWarning: getMeta('reconcile_warning') || null,
-		derivedState: derivedStateStatus(),
+		derivedState: {
+			...derivedStateStatus(),
+			exdevFallbackActive: hasObservedExdevFallback()
+		},
 		watchPolling: watchPollingEnabled(),
 		duplicateCount: getDuplicateFileCount(),
 		conflictLogCount: getConflictLog().length
