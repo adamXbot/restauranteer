@@ -554,6 +554,7 @@ export type IndexedVisitFields = {
 	serviceRating: number | null;
 	notesExcerpt: string | null;
 	photo: string | null;
+	photoCount: number;
 };
 
 const NOTES_EXCERPT_LEN = 280;
@@ -561,13 +562,20 @@ const NOTES_EXCERPT_LEN = 280;
 /**
  * Parse every visit in a body into the flat shape stored in the `visits` table.
  * `overallRating` mirrors what the per-restaurant summary uses (explicit rating,
- * else the average of the area ratings).
+ * else the average of the area ratings). `photoCount` counts all unique
+ * `_attachments/` image paths across visit-level photos and per-dish photos.
  */
 export function extractVisitsForIndex(body: string): IndexedVisitFields[] {
 	const { visitsSection } = splitBodyAtVisits(body);
 	const visits = parseVisits(visitsSection);
 	return visits.map((v) => {
 		const fields = parseVisitFields(v);
+		const uniquePhotos = new Set<string>(v.photoPaths);
+		for (const dish of fields.dishes) {
+			if (dish.photoPath && dish.photoPath.startsWith('_attachments/')) {
+				uniquePhotos.add(dish.photoPath);
+			}
+		}
 		return {
 			index: v.index,
 			date: v.date,
@@ -578,7 +586,8 @@ export function extractVisitsForIndex(body: string): IndexedVisitFields[] {
 			qualityRating: fields.qualityRating,
 			serviceRating: fields.serviceRating,
 			notesExcerpt: fields.notes ? fields.notes.slice(0, NOTES_EXCERPT_LEN) : null,
-			photo: v.photoPaths[0] ?? null
+			photo: v.photoPaths[0] ?? null,
+			photoCount: uniquePhotos.size
 		};
 	});
 }

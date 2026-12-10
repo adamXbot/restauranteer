@@ -179,6 +179,26 @@ const MIGRATIONS: string[] = [
 		body,
 		tokenize='unicode61'
 	);
+	`,
+	// v10 — duplicate-id tracking (iOS parity §H3). When two Markdown files on
+	// disk share one frontmatter `id:`, the canonical file keeps its row in
+	// `restaurants` and the shadowed copy is recorded here for side-by-side
+	// comparison and resolution in Settings.
+	`
+	CREATE TABLE IF NOT EXISTS duplicate_files (
+		file_path TEXT PRIMARY KEY,
+		uuid TEXT NOT NULL,
+		detected_at INTEGER NOT NULL,
+		mtime INTEGER NOT NULL DEFAULT 0,
+		sha256 TEXT NOT NULL DEFAULT '',
+		size INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX IF NOT EXISTS idx_duplicate_files_uuid ON duplicate_files(uuid);
+	`,
+	// v11 — per-visit photo count for the home Visits chronological feed
+	// (`×N` badge over visit thumbnails when a visit has multiple photos).
+	`
+	ALTER TABLE visits ADD COLUMN photo_count INTEGER NOT NULL DEFAULT 0;
 	`
 ];
 

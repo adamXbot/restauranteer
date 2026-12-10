@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { hashContent, stringify } from './frontmatter';
 import type { Frontmatter } from './types';
-import { tmpDir } from '../config';
+import { listsDir, restaurantsDir, tmpDir } from '../config';
 import { clearVaultTombstone } from '../sync/tombstones';
 
 const SELF_WRITE_TTL_MS = 10_000;
@@ -36,6 +36,37 @@ export function isSelfWrite(filePath: string, sha: string): boolean {
 	return true;
 }
 
+const SAME_DIR_TMP_PREFIX = '.restauranteer-tmp-';
+
+type RenameFn = (oldPath: string, newPath: string) => Promise<void>;
+let renameImpl: RenameFn = rename;
+
+/** Test hook to simulate cross-device (`EXDEV`) renames. */
+export function _setRenameForTesting(fn: RenameFn | null): void {
+	renameImpl = fn ?? rename;
+}
+
+async function unlinkQuietly(filePath: string): Promise<void> {
+	try {
+		await unlink(filePath);
+	} catch {
+		// ignore ENOENT or already-renamed
+	}
+}
+
+async function writeToPath(
+	targetPath: string,
+	write: (handle: Awaited<ReturnType<typeof open>>) => Promise<void>
+): Promise<void> {
+	const fh = await open(targetPath, 'w');
+	try {
+		await write(fh);
+		await fh.sync();
+	} finally {
+		await fh.close();
+	}
+}
+
 async function ensureTmp(): Promise<string> {
 	const dir = tmpDir();
 	await mkdir(dir, { recursive: true });
@@ -47,17 +78,43 @@ async function writeTempThenRename(
 	write: (handle: Awaited<ReturnType<typeof open>>) => Promise<void>
 ): Promise<void> {
 	const tmpRoot = await ensureTmp();
-	await mkdir(path.dirname(finalPath), { recursive: true });
+	const finalDir = path.dirname(finalPath);
+	await mkdir(finalDir, { recursive: true });
 	const tmpName = `${path.basename(finalPath)}.tmp-${randomUUID()}`;
 	const tmpPath = path.join(tmpRoot, tmpName);
-	const fh = await open(tmpPath, 'w');
+
+	let movedTmp = false;
 	try {
-		await write(fh);
-		await fh.sync();
+		await writeToPath(tmpPath, write);
+		try {
+			await renameImpl(tmpPath, finalPath);
+			movedTmp = true;
+			return;
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException)?.code !== 'EXDEV') {
+				throw err;
+			}
+		}
+
+		// Cross-device rename (e.g. isolated tmp volume -> vault bind mount).
+		// Fall back to a hidden temp file in the target directory so the final
+		// rename remains atomic on the destination filesystem.
+		const sameDirTmp = path.join(finalDir, `${SAME_DIR_TMP_PREFIX}${randomUUID()}`);
+		let movedSameDir = false;
+		try {
+			await writeToPath(sameDirTmp, write);
+			await renameImpl(sameDirTmp, finalPath);
+			movedSameDir = true;
+		} finally {
+			if (!movedSameDir) {
+				await unlinkQuietly(sameDirTmp);
+			}
+		}
 	} finally {
-		await fh.close();
+		if (!movedTmp) {
+			await unlinkQuietly(tmpPath);
+		}
 	}
-	await rename(tmpPath, finalPath);
 }
 
 export async function atomicWriteText(
@@ -113,17 +170,20 @@ export async function writeMarkdownFile(
 	return { sha, mtime, content };
 }
 
-export async function cleanupOldTmpFiles(): Promise<number> {
-	const dir = tmpDir();
+async function cleanupDirMatching(
+	dir: string,
+	oneHourAgo: number,
+	predicate: (name: string) => boolean
+): Promise<number> {
 	try {
 		const entries = await readdir(dir);
-		const oneHourAgo = Date.now() - 3600_000;
 		let cleaned = 0;
 		for (const name of entries) {
+			if (!predicate(name)) continue;
 			const full = path.join(dir, name);
 			try {
 				const s = await stat(full);
-				if (s.mtimeMs < oneHourAgo) {
+				if (s.isFile() && s.mtimeMs < oneHourAgo) {
 					await unlink(full);
 					cleaned++;
 				}
@@ -137,4 +197,17 @@ export async function cleanupOldTmpFiles(): Promise<number> {
 		if (e.code === 'ENOENT') return 0;
 		throw err;
 	}
+}
+
+export async function cleanupOldTmpFiles(): Promise<number> {
+	const oneHourAgo = Date.now() - 3600_000;
+	let cleaned = 0;
+	cleaned += await cleanupDirMatching(tmpDir(), oneHourAgo, () => true);
+	cleaned += await cleanupDirMatching(restaurantsDir(), oneHourAgo, (name) =>
+		name.startsWith(SAME_DIR_TMP_PREFIX)
+	);
+	cleaned += await cleanupDirMatching(listsDir(), oneHourAgo, (name) =>
+		name.startsWith(SAME_DIR_TMP_PREFIX)
+	);
+	return cleaned;
 }

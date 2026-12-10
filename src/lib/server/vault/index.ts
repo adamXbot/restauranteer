@@ -43,8 +43,14 @@ export async function bootVault(): Promise<void> {
 	const prunedTombstones = pruneTombstones();
 	if (prunedTombstones > 0) log.info('Pruned expired sync tombstones', { count: prunedTombstones });
 
-	await fullReconcile();
-	await regenerateAllMocs();
+	const reconcileResult = await fullReconcile();
+	if (!reconcileResult.skippedOrphanPruning) {
+		await regenerateAllMocs();
+	} else {
+		log.warn('Skipping MOC regeneration on boot because orphan pruning was guarded', {
+			warning: reconcileResult.warning
+		});
+	}
 	await syncInfoMarkdown();
 	startWatcher();
 

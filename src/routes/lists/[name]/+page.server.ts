@@ -1,5 +1,6 @@
 import type { PageServerLoad } from './$types';
 import { getDb } from '$lib/server/db/schema';
+import { getAllRestaurants } from '$lib/server/db/queries';
 import { error } from '@sveltejs/kit';
 import type { ListMembership } from '$lib/server/vault/types';
 import { getListMetadata, hasListShell } from '$lib/server/vault/moc';
@@ -17,8 +18,10 @@ function membershipFor(row: Row, listName: string): ListMembership | null {
 	if (!row.memberships_json) return null;
 	try {
 		const memberships = JSON.parse(row.memberships_json) as ListMembership[];
+		const key = listName.toLowerCase();
 		return Array.isArray(memberships)
-			? (memberships.find((x) => x?.list === listName) ?? null)
+			? (memberships.find((x) => typeof x?.list === 'string' && x.list.toLowerCase() === key) ??
+				null)
 			: null;
 	} catch {
 		return null;
@@ -72,6 +75,19 @@ export const load: PageServerLoad = async ({ params }) => {
 		}
 	}
 
+	const vaultRestaurants = getAllRestaurants().map((r) => {
+		const fm = r.frontmatter;
+		return {
+			uuid: r.uuid,
+			name: r.name,
+			suburb: typeof fm.suburb === 'string' && fm.suburb.trim() ? fm.suburb : null,
+			address: typeof fm.address === 'string' && fm.address.trim() ? fm.address : null,
+			rating: typeof fm.rating === 'number' ? fm.rating : null,
+			cuisine: Array.isArray(fm.cuisine) ? fm.cuisine.map(String) : [],
+			tags: r.tags
+		};
+	});
+
 	return {
 		name,
 		meta: listMeta,
@@ -87,6 +103,7 @@ export const load: PageServerLoad = async ({ params }) => {
 				rating: typeof r.rating === 'number' ? r.rating : null,
 				listNote
 			};
-		})
+		}),
+		vaultRestaurants
 	};
 };

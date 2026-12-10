@@ -14,10 +14,23 @@ services:
       # Map your Obsidian vault folder here. The app reads/writes ${VAULT_SUBDIR}
       # (default: Restaurants) inside this path.
       - ${VAULT_HOST_PATH:-./data}:/data
+      # Recommended for synced vaults (iCloud Drive, Syncthing, Dropbox, Obsidian Sync):
+      # stores the rebuildable SQLite index and atomic-write temp files in a local
+      # Docker volume outside the synced vault so WAL/temp churn never triggers conflicts.
+      - restauranteer_state:/state
     environment:
       - NODE_ENV=production
       - PORT=3000
       - HOST=0.0.0.0
+      # Keep derived state (SQLite index + temp files) in the local /state volume
+      # above instead of inside /data. Clear in .env if migrating an existing deploy
+      # whose index still lives at /data/.restauranteer/index.db.
+      - RESTAURANTEER_STATE_DIR=${RESTAURANTEER_STATE_DIR:-/state}
+      # Enable polling-based file watching on macOS Docker Desktop (VirtioFS),
+      # network mounts, or cloud-synced vaults (iCloud/Syncthing/Dropbox) where
+      # native inotify events can be dropped.
+      - WATCH_POLLING=${WATCH_POLLING:-0}
+      # - WATCH_POLL_INTERVAL_MS=${WATCH_POLL_INTERVAL_MS:-1000}
       # Max upload body size. adapter-node defaults to 512K, which is too small
       # for visits with photos (incl. per-dish photos) and causes "save failed"
       # 400s. Applied on `docker compose up -d` (no image rebuild); override in .env.
@@ -45,6 +58,10 @@ services:
       - "traefik.http.routers.restauranteer-http.entrypoints=web"
       - "traefik.http.routers.restauranteer-http.middlewares=restauranteer-redirect"
       - "traefik.http.middlewares.restauranteer-redirect.redirectscheme.scheme=https"
+
+volumes:
+  # Local volume for rebuildable derived state (SQLite index + atomic-write tmp).
+  restauranteer_state:
 
 # Traefik's network, created and owned by your Traefik stack. `external: true`
 # means compose joins the existing network instead of creating a new one.

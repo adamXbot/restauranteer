@@ -19,6 +19,7 @@ import { config, restaurantsDir } from '$lib/server/config';
 import { getPreferences } from '$lib/server/preferences';
 import { log } from '$lib/server/log';
 import { getAllListSummaries } from '$lib/server/vault/moc';
+import { countRestaurantAttachments } from '$lib/server/vault/delete';
 import { extractRestaurantNotes, removeRestaurantNotesSection } from '$lib/server/vault/notes';
 import type { ListMembership } from '$lib/server/vault/types';
 import {
@@ -121,11 +122,14 @@ export const load: PageServerLoad = async ({ params, url }) => {
 	);
 	const attributeAnswers = cleanAnswers(fm.attributes as Record<string, AttributeValue> | undefined);
 
+	const attachmentCount = await countRestaurantAttachments(indexed.file_path, indexed.uuid);
+
 	return {
 		uuid: indexed.uuid,
 		name: indexed.name,
 		filePath: indexed.file_path,
 		filename: path.basename(indexed.file_path),
+		attachmentCount,
 		obsidianUri: obsidianUri(indexed.file_path),
 		frontmatter: fm,
 		body,

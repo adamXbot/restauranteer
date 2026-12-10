@@ -81,6 +81,19 @@ export const GET: RequestHandler = ({ url }) => {
 			.all() as Row[];
 	}
 
+	const listsByUuid = new Map<string, string[]>();
+	const listRows = db
+		.prepare('SELECT restaurant_uuid, list_name FROM lists ORDER BY list_name COLLATE NOCASE')
+		.all() as { restaurant_uuid: string; list_name: string }[];
+	for (const lr of listRows) {
+		let bucket = listsByUuid.get(lr.restaurant_uuid);
+		if (!bucket) {
+			bucket = [];
+			listsByUuid.set(lr.restaurant_uuid, bucket);
+		}
+		bucket.push(lr.list_name);
+	}
+
 	return json({
 		pins: rows.map((r) => ({
 			uuid: r.uuid,
@@ -91,6 +104,7 @@ export const GET: RequestHandler = ({ url }) => {
 			address: r.address,
 			rating: typeof r.rating === 'number' ? r.rating : null,
 			cuisine: parseCuisine(r.cuisine_json),
+			lists: listsByUuid.get(r.uuid) ?? [],
 			attributes: parseAttributes(r.attributes_json)
 		}))
 	});

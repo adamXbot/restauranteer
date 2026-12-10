@@ -1,7 +1,7 @@
 import chokidar, { type FSWatcher } from 'chokidar';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { restaurantsDir } from '../config';
+import { restaurantsDir, watchPollIntervalMs, watchPollingEnabled } from '../config';
 import { fullReconcile, indexSingleFile, removeSingleFile } from './reconciler';
 import { isMocFile, regenerateAllMocs, writeMocForList } from './moc';
 import { isSelfWrite } from './writer';
@@ -51,12 +51,18 @@ function noteEvent() {
 	if (burstMode) scheduleBulkReconcile();
 }
 
-function shouldIgnore(filePath: string, rootDir: string): boolean {
+export function shouldIgnore(filePath: string, rootDir: string): boolean {
 	if (filePath === rootDir) return false;
 	const rel = path.relative(rootDir, filePath);
 	if (rel.startsWith('..')) return true;
 	const segments = rel.split(path.sep);
-	if (segments.some((s) => s.startsWith('.'))) return true;
+	for (const seg of segments) {
+		if (!seg) continue;
+		if (seg === '.restauranteer' || seg.startsWith('.restauranteer-tmp')) return true;
+		if (seg === '.DS_Store' || seg.toLowerCase() === 'thumbs.db') return true;
+		if (seg.endsWith('.icloud')) return true;
+		if (seg.startsWith('.')) return true;
+	}
 	if (segments[0] === '_attachments') return true;
 	return false;
 }
@@ -121,11 +127,15 @@ function handleUnlink(filePath: string) {
 export function startWatcher(): FSWatcher {
 	if (watcher) return watcher;
 	const dir = restaurantsDir();
-	log.info('Starting watcher', { dir });
+	const usePolling = watchPollingEnabled();
+	const interval = watchPollIntervalMs();
+	const mode = usePolling ? 'polling' : 'native';
+	log.info('Starting watcher', usePolling ? { dir, mode, interval } : { dir, mode });
 
 	watcher = chokidar.watch(dir, {
 		persistent: true,
 		ignoreInitial: true,
+		...(usePolling ? { usePolling: true, interval } : {}),
 		awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 100 },
 		ignored: (filePath) => shouldIgnore(filePath, dir)
 	});

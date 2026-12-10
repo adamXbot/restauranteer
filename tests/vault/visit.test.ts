@@ -276,6 +276,7 @@ describe('extractVisitsForIndex', () => {
 		expect(rows[0].vibeRating).toBeNull();
 		expect(rows[0].foodRating).toBeNull();
 		expect(rows[0].photo).toBe('_attachments/cumulus-inc/2026-05-15-001.jpg');
+		expect(rows[0].photoCount).toBe(1);
 		expect(rows[0].notesExcerpt).toContain('Loved it.');
 
 		// Area-rated visit: overall is the average of the area ratings.
@@ -285,10 +286,103 @@ describe('extractVisitsForIndex', () => {
 		expect(rows[1].qualityRating).toBeNull();
 		expect(rows[1].overallRating).toBe(4.5);
 		expect(rows[1].photo).toBeNull();
+		expect(rows[1].photoCount).toBe(0);
 	});
 
 	it('returns an empty array when there are no visits', () => {
 		expect(extractVisitsForIndex('## Overview\n\nJust prose.')).toEqual([]);
+	});
+
+	it('counts unique photoCount across 0, 1, multiple visit, dish, and mixed photos', () => {
+		const body = [
+			'## Visits',
+			'',
+			visitBlock({
+				date: '2026-06-01',
+				meal: 'Coffee',
+				notes: 'No photos at all.',
+				imagePaths: []
+			}),
+			visitBlock({
+				date: '2026-06-02',
+				meal: 'Lunch',
+				imagePaths: ['_attachments/spot/2026-06-02-1.jpg']
+			}),
+			visitBlock({
+				date: '2026-06-03',
+				meal: 'Dinner',
+				imagePaths: [
+					'_attachments/spot/2026-06-03-1.jpg',
+					'_attachments/spot/2026-06-03-2.jpg',
+					'_attachments/spot/2026-06-03-3.jpg'
+				]
+			}),
+			visitBlock({
+				date: '2026-06-04',
+				meal: 'Dinner',
+				dishes: [
+					{
+						name: 'Tuna crudo',
+						rating: 5,
+						note: 'Bright',
+						photoPath: '_attachments/spot/2026-06-04-dish1.jpg'
+					},
+					{
+						name: 'Cavatelli',
+						rating: 4,
+						note: null,
+						photoPath: '_attachments/spot/2026-06-04-dish2.jpg'
+					}
+				],
+				imagePaths: []
+			}),
+			visitBlock({
+				date: '2026-06-05',
+				meal: 'Dinner',
+				dishes: [
+					{
+						name: 'Tarte tatin',
+						rating: 5,
+						note: null,
+						photoPath: '_attachments/spot/2026-06-05-dish1.jpg'
+					},
+					{
+						name: 'Shared starter',
+						rating: 4,
+						note: null,
+						photoPath: '_attachments/spot/2026-06-05-shared.jpg'
+					}
+				],
+				imagePaths: [
+					'_attachments/spot/2026-06-05-shared.jpg', // duplicate of dish photo
+					'_attachments/spot/2026-06-05-visit1.jpg',
+					'_attachments/spot/2026-06-05-visit1.jpg' // duplicate visit photo
+				]
+			})
+		].join('\n');
+
+		const rows = extractVisitsForIndex(body);
+		expect(rows).toHaveLength(5);
+
+		// 0 photos
+		expect(rows[0].photo).toBeNull();
+		expect(rows[0].photoCount).toBe(0);
+
+		// 1 visit photo
+		expect(rows[1].photo).toBe('_attachments/spot/2026-06-02-1.jpg');
+		expect(rows[1].photoCount).toBe(1);
+
+		// Multiple visit photos
+		expect(rows[2].photo).toBe('_attachments/spot/2026-06-03-1.jpg');
+		expect(rows[2].photoCount).toBe(3);
+
+		// Dish photos only
+		expect(rows[3].photo).toBe('_attachments/spot/2026-06-04-dish1.jpg');
+		expect(rows[3].photoCount).toBe(2);
+
+		// Mixed dish + visit photos with duplicates deduplicated
+		expect(rows[4].photo).toBe('_attachments/spot/2026-06-05-dish1.jpg');
+		expect(rows[4].photoCount).toBe(3);
 	});
 });
 

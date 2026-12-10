@@ -513,6 +513,7 @@
 	mapboxToken={data.near.mapboxToken}
 	googleEnabled={data.near.googleEnabled}
 	allCuisines={data.near.cuisines}
+	allLists={data.near.lists}
 	from="discover"
 	hideResults
 	onState={(s) => (nearby = s)}

@@ -17,6 +17,7 @@ export type VisitFeedItem = {
 	serviceRating: number | null;
 	notesExcerpt: string | null;
 	photo: string | null;
+	photoCount?: number;
 };
 
 export type VisitSortMode =
@@ -142,4 +143,80 @@ export function sortVisits(items: VisitFeedItem[], mode: VisitSortMode): VisitFe
 			break;
 	}
 	return out;
+}
+
+export type HomeListSegment = 'vault' | 'recent';
+
+export type RestaurantSortable = {
+	name: string;
+	visitSummary: {
+		latest: { date: string } | null;
+	};
+};
+
+/**
+ * Sort restaurants for the Home page `vault` (A–Z ↔ Z–A) or `recent`
+ * (Newest ↔ Oldest) segments without mutating the input array.
+ *
+ * In `recent` mode, unvisited restaurants always stay after visited ones
+ * (sorted A–Z); reversing only flips the date ordering of visited restaurants,
+ * keeping same-day ties in A–Z order (matching iOS `HomeStore.recentSorted`).
+ */
+export function sortHomeRestaurants<T extends RestaurantSortable>(
+	items: readonly T[],
+	mode: HomeListSegment,
+	reversed = false
+): T[] {
+	const out = [...items];
+	const cmpName = (a: T, b: T) =>
+		a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+
+	if (mode === 'vault') {
+		out.sort((a, b) => (reversed ? cmpName(b, a) : cmpName(a, b)));
+		return out;
+	}
+
+	out.sort((a, b) => {
+		const da = a.visitSummary.latest?.date ?? null;
+		const db = b.visitSummary.latest?.date ?? null;
+		if (da && db) {
+			const dateCmp = reversed ? da.localeCompare(db) : db.localeCompare(da);
+			return dateCmp !== 0 ? dateCmp : cmpName(a, b);
+		}
+		if (da) return -1;
+		if (db) return 1;
+		return cmpName(a, b);
+	});
+	return out;
+}
+
+/** Label and direction metadata for the per-segment Home sort direction toggle. */
+export function homeSortDirectionMeta(
+	mode: HomeListSegment,
+	reversed: boolean
+): { label: string; ascending: boolean; ariaLabel: string } {
+	if (mode === 'vault') {
+		return reversed
+			? {
+					label: 'Z–A',
+					ascending: false,
+					ariaLabel: 'Sort order: Z to A. Reverse list order'
+				}
+			: {
+					label: 'A–Z',
+					ascending: true,
+					ariaLabel: 'Sort order: A to Z. Reverse list order'
+				};
+	}
+	return reversed
+		? {
+				label: 'Oldest',
+				ascending: true,
+				ariaLabel: 'Sort order: Oldest first. Reverse list order'
+			}
+		: {
+				label: 'Newest',
+				ascending: false,
+				ariaLabel: 'Sort order: Newest first. Reverse list order'
+			};
 }

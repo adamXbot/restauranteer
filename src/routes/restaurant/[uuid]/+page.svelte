@@ -14,6 +14,7 @@
 	import EnrichLocationSheet from '$lib/components/EnrichLocationSheet.svelte';
 	import type { EnrichField } from '$lib/components/ActionRow.svelte';
 	import EditNameSheet from '$lib/components/EditNameSheet.svelte';
+	import DeleteRestaurantModal from '$lib/components/DeleteRestaurantModal.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
 	import VisitShareSheet from '$lib/components/VisitShareSheet.svelte';
 	import BackLink from '$lib/components/BackLink.svelte';
@@ -104,6 +105,10 @@
 	let dishPhotosCollapsed = $state(data.preferences.collapse_dish_photos);
 	// Two-column on desktop by default; overridable per device in Settings.
 	let detailLayout = $state<'two' | 'stacked'>('two');
+	let targetVisitIndex = $state<number | null>(null);
+	const targetIsOlderVisit = $derived(
+		targetVisitIndex !== null && olderVisits.some((v) => v.index === targetVisitIndex)
+	);
 	onMount(() => {
 		try {
 			const saved = localStorage.getItem(DISH_PHOTOS_STORAGE_KEY);
@@ -116,6 +121,16 @@
 			if (dl === 'two' || dl === 'stacked') detailLayout = dl;
 		} catch {
 			// ignore
+		}
+		const hashMatch = window.location.hash.match(/^#visit-(\d+)$/);
+		if (hashMatch) {
+			const idx = Number(hashMatch[1]);
+			if (Number.isInteger(idx)) {
+				targetVisitIndex = idx;
+				requestAnimationFrame(() => {
+					document.getElementById(`visit-${idx}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+				});
+			}
 		}
 	});
 	function setDishPhotosCollapsed(next: boolean) {
@@ -136,6 +151,7 @@
 	let editingLists = $state(false);
 	let editingTags = $state(false);
 	let editingName = $state(false);
+	let deletingRestaurant = $state(false);
 	let editingNotes = $state(false);
 	let editingAttributes = $state(false);
 
@@ -295,7 +311,7 @@
 						</button>
 					{/if}
 				</div>
-				<div class="mt-4">
+				<div id={`visit-${latestVisit.index}`} class="mt-4 scroll-mt-4">
 					<VisitArticle
 						visit={latestVisit}
 						uuid={data.uuid}
@@ -316,18 +332,21 @@
 						visits={olderVisits}
 						uuid={data.uuid}
 						{dishPhotosCollapsed}
+						initialExpandedIndex={targetVisitIndex}
 						onShare={(v) => (sharingVisit = v)}
 					/>
 				{:else}
-					<DisclosureSection title="Past visits" meta={`${olderVisits.length} older`}>
+					<DisclosureSection title="Past visits" meta={`${olderVisits.length} older`} defaultOpen={targetIsOlderVisit}>
 						<div class="space-y-6">
 							{#each olderVisits as v (v.id)}
-								<VisitArticle
-									visit={v}
-									uuid={data.uuid}
-									{dishPhotosCollapsed}
-									onShare={() => (sharingVisit = v)}
-								/>
+								<div id={`visit-${v.index}`} class="scroll-mt-4">
+									<VisitArticle
+										visit={v}
+										uuid={data.uuid}
+										{dishPhotosCollapsed}
+										onShare={() => (sharingVisit = v)}
+									/>
+								</div>
 							{/each}
 						</div>
 					</DisclosureSection>
@@ -637,13 +656,20 @@
 	</aside>
 </div>
 
-<div class="px-5 pb-2 lg:px-8">
+<div class="flex flex-col gap-2 px-5 pb-2 sm:flex-row lg:px-8">
 	<button
 		type="button"
 		onclick={() => (editingName = true)}
-		class="block w-full rounded-2xl border border-line bg-panel/60 px-5 py-3 text-center text-sm font-medium text-secondary hover:border-line-strong"
+		class="block flex-1 rounded-2xl border border-line bg-panel/60 px-5 py-3 text-center text-sm font-medium text-secondary hover:border-line-strong"
 	>
 		Edit name
+	</button>
+	<button
+		type="button"
+		onclick={() => (deletingRestaurant = true)}
+		class="block flex-1 rounded-2xl border border-danger/50 bg-danger/10 px-5 py-3 text-center text-sm font-medium text-danger hover:bg-danger/15"
+	>
+		Delete restaurant
 	</button>
 </div>
 
@@ -713,6 +739,21 @@
 		currentName={data.name}
 		onSaved={onNameSaved}
 		onClose={() => (editingName = false)}
+	/>
+{/if}
+
+{#if deletingRestaurant}
+	<DeleteRestaurantModal
+		restaurantUuid={data.uuid}
+		restaurantName={data.name}
+		filename={data.filename}
+		attachmentCount={data.attachmentCount}
+		lists={data.lists}
+		onDeleted={() => {
+			deletingRestaurant = false;
+			void goto('/');
+		}}
+		onClose={() => (deletingRestaurant = false)}
 	/>
 {/if}
 

@@ -430,6 +430,24 @@
 	</div>
 {/if}
 
+{#if data.reconcileWarning}
+	<div class="mx-5 mt-2 rounded-xl border border-warning/50 bg-warning/10 px-3 py-2 text-xs text-warning">
+		{data.reconcileWarning}
+	</div>
+{/if}
+
+{#if data.duplicateCount > 0}
+	<a
+		href="/settings/duplicates"
+		class="mx-5 mt-2 flex items-center justify-between gap-3 rounded-xl border border-warning/50 bg-warning/10 px-3 py-2.5 text-xs text-warning"
+	>
+		<span>
+			<strong>{data.duplicateCount}</strong> duplicate {data.duplicateCount === 1 ? 'file' : 'files'} sharing a restaurant ID
+		</span>
+		<span class="shrink-0 font-medium">Review →</span>
+	</a>
+{/if}
+
 <section class="mt-3 px-5">
 	<h2 class="text-xs tracking-widest text-tertiary uppercase">Appearance</h2>
 
@@ -854,7 +872,56 @@
 						<dt class="text-tertiary">Last reconcile</dt>
 						<dd class="text-secondary">{relativeTime(data.lastReconcile)}</dd>
 					</div>
+					<div class="flex justify-between gap-2">
+						<dt class="text-tertiary">Index &amp; tmp</dt>
+						<dd class="text-right text-xs" class:text-success={data.derivedState.allIsolated} class:text-warning={!data.derivedState.allIsolated}>
+							{data.derivedState.allIsolated
+								? 'Isolated outside vault'
+								: 'Inside vault (set RESTAURANTEER_STATE_DIR)'}
+						</dd>
+					</div>
+					<div class="flex justify-between gap-2">
+						<dt class="text-tertiary">File watcher</dt>
+						<dd class="text-secondary">{data.watchPolling ? 'Polling' : 'Native'}</dd>
+					</div>
 				</dl>
+			</section>
+
+			<section class="border-b border-line pb-5">
+				<div class="mb-3 flex items-baseline justify-between gap-3">
+					<h3 class="text-sm font-medium text-primary">Vault health</h3>
+					<span class="truncate text-[11px] text-tertiary">
+						{data.duplicateCount > 0 ? `${data.duplicateCount} duplicates` : 'Healthy'}
+					</span>
+				</div>
+				<div class="space-y-2">
+					<a
+						href="/settings/duplicates"
+						class="flex items-center justify-between gap-3 rounded-xl border border-line bg-panel/60 px-3 py-2.5 text-sm text-primary hover:border-line-strong"
+					>
+						<span>Duplicate files</span>
+						<span class="flex items-center gap-2 text-xs">
+							{#if data.duplicateCount > 0}
+								<span class="rounded-full bg-warning/20 px-2 py-0.5 font-medium text-warning">
+									{data.duplicateCount}
+								</span>
+							{:else}
+								<span class="text-tertiary">0</span>
+							{/if}
+							<span class="text-tertiary">→</span>
+						</span>
+					</a>
+					<a
+						href="/settings/conflicts"
+						class="flex items-center justify-between gap-3 rounded-xl border border-line bg-panel/60 px-3 py-2.5 text-sm text-primary hover:border-line-strong"
+					>
+						<span>Conflict log</span>
+						<span class="flex items-center gap-2 text-xs text-tertiary">
+							<span>{data.conflictLogCount}</span>
+							<span>→</span>
+						</span>
+					</a>
+				</div>
 			</section>
 
 			<section class="border-b border-line pb-5">

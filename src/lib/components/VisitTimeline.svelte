@@ -5,11 +5,19 @@
 		visits: V[];
 		uuid: string;
 		dishPhotosCollapsed?: boolean;
+		initialExpandedIndex?: number | null;
 		onShare?: (visit: V) => void;
 	};
-	let { visits, uuid, dishPhotosCollapsed = false, onShare }: Props = $props();
+	let { visits, uuid, dishPhotosCollapsed = false, initialExpandedIndex = null, onShare }: Props = $props();
 
 	let expanded = $state<Set<number>>(new Set());
+	$effect(() => {
+		if (initialExpandedIndex !== null && !expanded.has(initialExpandedIndex)) {
+			const next = new Set(expanded);
+			next.add(initialExpandedIndex);
+			expanded = next;
+		}
+	});
 	function toggle(index: number) {
 		const next = new Set(expanded);
 		if (next.has(index)) next.delete(index);
@@ -28,7 +36,7 @@
 <ul class="relative">
 	{#each visits as v, i (v.index)}
 		{@const isOpen = expanded.has(v.index)}
-		<li class="relative flex gap-3 pb-1">
+		<li id={`visit-${v.index}`} class="relative flex gap-3 pb-1 scroll-mt-4">
 			<!-- timeline spine -->
 			<div class="flex w-4 flex-none flex-col items-center pt-1.5">
 				<span class="h-2 w-2 rounded-full bg-accent"></span>
