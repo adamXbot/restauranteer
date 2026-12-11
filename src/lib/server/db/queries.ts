@@ -1,7 +1,16 @@
 import { searchableText, HIGHLIGHT_BEGIN, HIGHLIGHT_END } from '$lib/searchText';
+import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { RestaurantFile } from '../vault/types';
+import { pickCanonical } from '../vault/syncConflictPattern';
 import { extractVisitsForIndex, summarizeBody, type VisitSummary } from '../vault/visit';
+import {
+	clearPromotedCanonical,
+	getPromotedCanonical,
+	recordDuplicateFile,
+	removeDuplicateFileByPath,
+	setPromotedCanonical
+} from './duplicateQueries';
 import { getDb } from './schema';
 
 export type IndexedRestaurant = {
@@ -66,13 +75,80 @@ function extractGooglePlaceId(fm: Record<string, unknown>): string | null {
 	return null;
 }
 
-export function upsertRestaurant(rf: RestaurantFile): void {
+export type UpsertOutcome = 'upserted' | 'duplicate' | 'promoted';
+
+export type UpsertOptions = {
+	knownStems?: Set<string>;
+	forcePromote?: boolean;
+	/** Persist user's explicit canonical choice (used by `promote_only`). */
+	pinPromoted?: boolean;
+};
+
+function safeFileSize(filePath: string): number {
+	try {
+		return statSync(filePath).size;
+	} catch {
+		return 0;
+	}
+}
+
+export function upsertRestaurant(rf: RestaurantFile, options?: UpsertOptions): UpsertOutcome {
 	const db = getDb();
 	const fm = rf.frontmatter;
 	const uuid = String(fm.id ?? '');
 	if (!uuid) {
 		throw new Error(`Restaurant ${rf.filePath} has no id — refusing to index`);
 	}
+
+	let outcome: UpsertOutcome = 'upserted';
+	let demotedIncumbent: {
+		filePath: string;
+		uuid: string;
+		mtime: number;
+		sha256: string;
+		size: number;
+	} | null = null;
+
+	const existing = db
+		.prepare('SELECT file_path, mtime, sha256 FROM restaurants WHERE uuid = ?')
+		.get(uuid) as { file_path: string; mtime: number; sha256: string } | undefined;
+
+	if (existing && existing.file_path !== rf.filePath) {
+		if (options?.forcePromote) {
+			outcome = 'promoted';
+		} else if (existsSync(existing.file_path)) {
+			const pinnedPath = getPromotedCanonical(uuid);
+			const incumbentPinned = pinnedPath === existing.file_path;
+			const winner = incumbentPinned
+				? { filePath: existing.file_path, mtime: existing.mtime }
+				: pickCanonical(
+						[
+							{ filePath: existing.file_path, mtime: existing.mtime },
+							{ filePath: rf.filePath, mtime: rf.mtime }
+						],
+						options?.knownStems
+					);
+			if (winner && winner.filePath === existing.file_path) {
+				recordDuplicateFile({
+					filePath: rf.filePath,
+					uuid,
+					mtime: rf.mtime,
+					sha256: rf.sha256,
+					size: Buffer.byteLength(rf.rawContent, 'utf8')
+				});
+				return 'duplicate';
+			}
+			outcome = 'promoted';
+			demotedIncumbent = {
+				filePath: existing.file_path,
+				uuid,
+				mtime: existing.mtime,
+				sha256: existing.sha256,
+				size: safeFileSize(existing.file_path)
+			};
+		}
+	}
+
 	const bodyExcerpt = rf.body.slice(0, 1000);
 	const name = String(fm.name ?? path.basename(rf.filePath, '.md'));
 
@@ -106,8 +182,8 @@ export function upsertRestaurant(rf: RestaurantFile): void {
 	const insertVisit = db.prepare(`
 		INSERT INTO visits (
 			restaurant_uuid, visit_index, date, meal, overall_rating,
-			vibe_rating, food_rating, quality_rating, service_rating, notes_excerpt, photo_path
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			vibe_rating, food_rating, quality_rating, service_rating, notes_excerpt, photo_path, photo_count
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`);
 	const deleteFts = db.prepare('DELETE FROM restaurants_fts WHERE uuid = ?');
 	const insertFts = db.prepare(`
@@ -164,7 +240,8 @@ export function upsertRestaurant(rf: RestaurantFile): void {
 				v.qualityRating,
 				v.serviceRating,
 				v.notesExcerpt,
-				v.photo
+				v.photo,
+				v.photoCount
 			);
 		}
 
@@ -201,7 +278,19 @@ export function upsertRestaurant(rf: RestaurantFile): void {
 				if (url) insertArticle.run(uuid, url, source);
 			}
 		}
+
+		removeDuplicateFileByPath(rf.filePath);
+		if (demotedIncumbent) {
+			recordDuplicateFile(demotedIncumbent);
+		}
+		if (options?.pinPromoted) {
+			setPromotedCanonical(uuid, rf.filePath);
+		} else if (options?.forcePromote) {
+			clearPromotedCanonical(uuid);
+		}
 	})();
+
+	return outcome;
 }
 
 export function findByArticleUrl(url: string): IndexedRestaurant | null {
@@ -219,6 +308,7 @@ export function findByArticleUrl(url: string): IndexedRestaurant | null {
 
 export function deleteRestaurantByPath(filePath: string): string | null {
 	const db = getDb();
+	removeDuplicateFileByPath(filePath);
 	const row = db.prepare('SELECT uuid FROM restaurants WHERE file_path = ?').get(filePath) as
 		| { uuid: string }
 		| undefined;
@@ -226,6 +316,7 @@ export function deleteRestaurantByPath(filePath: string): string | null {
 	db.transaction(() => {
 		db.prepare('DELETE FROM restaurants_fts WHERE uuid = ?').run(row.uuid);
 		db.prepare('DELETE FROM restaurants WHERE uuid = ?').run(row.uuid);
+		clearPromotedCanonical(row.uuid);
 	})();
 	return row.uuid;
 }
@@ -252,6 +343,7 @@ export type IndexedVisit = {
 	serviceRating: number | null;
 	notesExcerpt: string | null;
 	photo: string | null;
+	photoCount: number;
 };
 
 type VisitRow = {
@@ -268,6 +360,7 @@ type VisitRow = {
 	service_rating: number | null;
 	notes_excerpt: string | null;
 	photo_path: string | null;
+	photo_count: number | null;
 };
 
 /**
@@ -290,7 +383,8 @@ export function getAllVisits(): IndexedVisit[] {
 			        v.quality_rating,
 			        v.service_rating,
 			        v.notes_excerpt,
-			        v.photo_path
+			        v.photo_path,
+			        v.photo_count
 			 FROM visits v
 			 JOIN restaurants r ON r.uuid = v.restaurant_uuid
 			 ORDER BY v.date DESC, r.name COLLATE NOCASE`
@@ -309,7 +403,8 @@ export function getAllVisits(): IndexedVisit[] {
 		qualityRating: r.quality_rating,
 		serviceRating: r.service_rating,
 		notesExcerpt: r.notes_excerpt,
-		photo: r.photo_path
+		photo: r.photo_path,
+		photoCount: r.photo_count ?? 0
 	}));
 }
 
@@ -537,7 +632,7 @@ export type NearFilter = {
 	minRating?: number;
 	cuisines?: string[]; // case-insensitive substring match against any of these
 	tags?: string[]; // must include all of these tags
-	lists?: string[]; // must include all of these lists
+	lists?: string[]; // case-insensitive OR match: must include at least one of these lists
 	attributes?: Record<string, 'yes' | 'no'>; // restaurant frontmatter.attributes.<id> must equal value
 };
 
@@ -565,9 +660,11 @@ export function findRestaurantsInBox(filter: NearFilter): IndexedRestaurant[] {
 		}
 	}
 	if (filter.lists && filter.lists.length > 0) {
-		for (const l of filter.lists) {
-			sql += ` AND EXISTS (SELECT 1 FROM lists WHERE restaurant_uuid = r.uuid AND list_name = ?)`;
-			params.push(l);
+		const cleanedLists = filter.lists.map((l) => l.trim().toLowerCase()).filter(Boolean);
+		if (cleanedLists.length > 0) {
+			const placeholders = cleanedLists.map(() => '?').join(', ');
+			sql += ` AND EXISTS (SELECT 1 FROM lists WHERE restaurant_uuid = r.uuid AND LOWER(list_name) IN (${placeholders}))`;
+			params.push(...cleanedLists);
 		}
 	}
 	if (filter.attributes) {

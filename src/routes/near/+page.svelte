@@ -19,5 +19,6 @@
 	mapboxToken={data.mapboxToken}
 	googleEnabled={data.googleEnabled}
 	allCuisines={data.cuisines}
+	allLists={data.lists}
 	from="near"
 />

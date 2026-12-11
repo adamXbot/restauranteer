@@ -5,6 +5,8 @@
 	import RestaurantCard from '$lib/components/RestaurantCard.svelte';
 	import {
 		sortVisits,
+		sortHomeRestaurants,
+		homeSortDirectionMeta,
 		activeRatingArea,
 		isVisitSortMode,
 		VISIT_SORT_OPTIONS,
@@ -19,8 +21,12 @@
 	const VIEW_STORAGE_KEY = 'restaurantListView';
 	const VISIT_SORT_STORAGE_KEY = 'visitSortMode';
 	const VAULT_VIEW_STORAGE_KEY = 'restauranteer.vaultView';
+	const SORT_REVERSED_VAULT_KEY = 'restauranteer.sortReversed.vault';
+	const SORT_REVERSED_RECENT_KEY = 'restauranteer.sortReversed.recent';
 	let view = $state<View>('vault');
 	let visitSort = $state<VisitSortMode>(DEFAULT_VISIT_SORT);
+	let vaultReversed = $state(false);
+	let recentReversed = $state(false);
 	// Grid vs list layout for the vault/recent lists. Desktop-only; set in Settings.
 	let vaultView = $state<VaultView>('grid');
 
@@ -40,6 +46,22 @@
 		try {
 			const savedVaultView = localStorage.getItem(VAULT_VIEW_STORAGE_KEY);
 			if (savedVaultView === 'grid' || savedVaultView === 'list') vaultView = savedVaultView;
+		} catch {
+			// ignore
+		}
+		try {
+			const savedVaultReversed = localStorage.getItem(SORT_REVERSED_VAULT_KEY);
+			if (savedVaultReversed === 'true' || savedVaultReversed === 'false') {
+				vaultReversed = savedVaultReversed === 'true';
+			}
+		} catch {
+			// ignore
+		}
+		try {
+			const savedRecentReversed = localStorage.getItem(SORT_REVERSED_RECENT_KEY);
+			if (savedRecentReversed === 'true' || savedRecentReversed === 'false') {
+				recentReversed = savedRecentReversed === 'true';
+			}
 		} catch {
 			// ignore
 		}
@@ -63,22 +85,41 @@
 		}
 	}
 
-	// In "recent" view, sort by most recent visit first; un-visited restaurants
-	// sink to the bottom, ordered alphabetically. The server already returns the
-	// list A–Z, so "vault" view is the unmodified array.
+	function toggleSortDirection() {
+		if (view === 'vault') {
+			vaultReversed = !vaultReversed;
+			try {
+				localStorage.setItem(SORT_REVERSED_VAULT_KEY, String(vaultReversed));
+			} catch {
+				// ignore
+			}
+		} else if (view === 'recent') {
+			recentReversed = !recentReversed;
+			try {
+				localStorage.setItem(SORT_REVERSED_RECENT_KEY, String(recentReversed));
+			} catch {
+				// ignore
+			}
+		}
+	}
+
+	// Sort restaurants per active segment and its persisted direction.
+	// In "recent" view, unvisited restaurants always stay at the bottom in A–Z
+	// order; reversing flips only the visited restaurants' date order.
 	const restaurants = $derived.by(() => {
-		if (view === 'vault') return data.restaurants;
-		const latestDate = (r: (typeof data.restaurants)[number]) =>
-			r.visitSummary.latest?.date ?? null;
-		return [...data.restaurants].sort((a, b) => {
-			const da = latestDate(a);
-			const db = latestDate(b);
-			if (da && db) return db.localeCompare(da);
-			if (da) return -1;
-			if (db) return 1;
-			return a.name.localeCompare(b.name);
-		});
+		if (view === 'visits') return data.restaurants;
+		return sortHomeRestaurants(
+			data.restaurants,
+			view,
+			view === 'vault' ? vaultReversed : recentReversed
+		);
 	});
+
+	const sortToggleMeta = $derived(
+		view === 'vault'
+			? homeSortDirectionMeta('vault', vaultReversed)
+			: homeSortDirectionMeta('recent', recentReversed)
+	);
 
 	const visitedCount = $derived(
 		data.restaurants.filter((r) => r.visitSummary.count > 0).length
@@ -162,34 +203,63 @@
 			<SearchBar allowImport placeholder="Search a name, or paste a link…" />
 		</div>
 		{#if data.restaurants.length > 0}
-			<div class="flex shrink-0 rounded-xl border border-line bg-panel/60 p-0.5 text-xs">
-				<button
-					type="button"
-					onclick={() => setView('vault')}
-					class="rounded-[10px] px-2.5 py-1 {view === 'vault'
-						? 'bg-panel-2 text-primary'
-						: 'text-secondary'}"
-				>
-					A–Z
-				</button>
-				<button
-					type="button"
-					onclick={() => setView('recent')}
-					class="rounded-[10px] px-2.5 py-1 {view === 'recent'
-						? 'bg-panel-2 text-primary'
-						: 'text-secondary'}"
-				>
-					Recent
-				</button>
-				<button
-					type="button"
-					onclick={() => setView('visits')}
-					class="rounded-[10px] px-2.5 py-1 {view === 'visits'
-						? 'bg-panel-2 text-primary'
-						: 'text-secondary'}"
-				>
-					Visits
-				</button>
+			<div class="flex shrink-0 items-center gap-2">
+				<div class="flex shrink-0 rounded-xl border border-line bg-panel/60 p-0.5 text-xs">
+					<button
+						type="button"
+						onclick={() => setView('vault')}
+						class="rounded-[10px] px-2.5 py-1 {view === 'vault'
+							? 'bg-panel-2 text-primary'
+							: 'text-secondary'}"
+					>
+						A–Z
+					</button>
+					<button
+						type="button"
+						onclick={() => setView('recent')}
+						class="rounded-[10px] px-2.5 py-1 {view === 'recent'
+							? 'bg-panel-2 text-primary'
+							: 'text-secondary'}"
+					>
+						Recent
+					</button>
+					<button
+						type="button"
+						onclick={() => setView('visits')}
+						class="rounded-[10px] px-2.5 py-1 {view === 'visits'
+							? 'bg-panel-2 text-primary'
+							: 'text-secondary'}"
+					>
+						Visits
+					</button>
+				</div>
+				{#if view !== 'visits' && data.restaurants.length > 1}
+					<button
+						type="button"
+						onclick={toggleSortDirection}
+						aria-label={sortToggleMeta.ariaLabel}
+						title={sortToggleMeta.ariaLabel}
+						class="inline-flex shrink-0 items-center gap-1 rounded-xl border border-line bg-panel/60 px-2.5 py-1.5 text-xs font-medium text-secondary transition-colors hover:border-line-strong hover:text-primary"
+					>
+						<span>{sortToggleMeta.label}</span>
+						<svg
+							viewBox="0 0 16 16"
+							class="h-3.5 w-3.5"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="1.75"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							aria-hidden="true"
+						>
+							{#if sortToggleMeta.ascending}
+								<path d="M8 12.5V3.5M4.5 7L8 3.5 11.5 7" />
+							{:else}
+								<path d="M8 3.5v9M4.5 9L8 12.5 11.5 9" />
+							{/if}
+						</svg>
+					</button>
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -213,7 +283,7 @@
 		<section class="grid gap-3 px-5 pb-10">
 			{#each sortedVisits as v (`${v.restaurantUuid}-${v.index}`)}
 				<a
-					href={`/restaurant/${v.restaurantUuid}`}
+					href={`/restaurant/${v.restaurantUuid}#visit-${v.index}`}
 					class="block min-w-0 rounded-2xl border border-line bg-panel/50 p-4"
 				>
 					<div class="flex items-start justify-between gap-3">
@@ -231,17 +301,27 @@
 								>
 							{/if}
 							{#if v.photo}
-								<img
-									src={thumbUrl(v.photo)}
-									alt=""
-									loading="lazy"
-									class="h-10 w-10 rounded-lg bg-panel-2 object-cover"
-									onerror={(e) => {
-										const t = e.currentTarget as HTMLImageElement;
-										const full = fullAttachmentUrl(v.photo!);
-										if (t.src !== full) t.src = full;
-									}}
-								/>
+								<div class="relative shrink-0">
+									<img
+										src={thumbUrl(v.photo)}
+										alt=""
+										loading="lazy"
+										class="h-12 w-12 rounded-lg bg-panel-2 object-cover"
+										onerror={(e) => {
+											const t = e.currentTarget as HTMLImageElement;
+											const full = fullAttachmentUrl(v.photo!);
+											if (t.src !== full) t.src = full;
+										}}
+									/>
+									{#if (v.photoCount ?? 0) > 1}
+										<span
+											class="pointer-events-none absolute right-0.5 bottom-0.5 rounded-full bg-black/65 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white"
+											aria-label={`${v.photoCount} photos`}
+										>
+											×{v.photoCount}
+										</span>
+									{/if}
+								</div>
 							{/if}
 						</div>
 					</div>

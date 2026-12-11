@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
 	activeRatingArea,
+	homeSortDirectionMeta,
 	isVisitSortMode,
+	sortHomeRestaurants,
 	sortVisits,
+	VISIT_SORT_OPTIONS,
+	type RestaurantSortable,
 	type VisitFeedItem
 } from '../src/lib/visitSort';
 
@@ -20,7 +24,8 @@ function visit(partial: Partial<VisitFeedItem> & { restaurantName: string; date:
 		qualityRating: partial.qualityRating ?? null,
 		serviceRating: partial.serviceRating ?? null,
 		notesExcerpt: partial.notesExcerpt ?? null,
-		photo: partial.photo ?? null
+		photo: partial.photo ?? null,
+		...(partial.photoCount !== undefined ? { photoCount: partial.photoCount } : {})
 	};
 }
 
@@ -98,9 +103,97 @@ describe('activeRatingArea', () => {
 });
 
 describe('isVisitSortMode', () => {
-	it('accepts known modes and rejects junk', () => {
-		expect(isVisitSortMode('food_desc')).toBe(true);
+	it('accepts all 14 known modes and rejects junk', () => {
+		expect(VISIT_SORT_OPTIONS).toHaveLength(14);
+		for (const opt of VISIT_SORT_OPTIONS) {
+			expect(isVisitSortMode(opt.value)).toBe(true);
+		}
 		expect(isVisitSortMode('nonsense')).toBe(false);
 		expect(isVisitSortMode(null)).toBe(false);
+	});
+});
+
+describe('sortHomeRestaurants', () => {
+	const PLACES: RestaurantSortable[] = [
+		{ name: 'Cumulus', visitSummary: { latest: { date: '2026-05-10' } } },
+		{ name: 'Zeta', visitSummary: { latest: null } },
+		{ name: 'Attica', visitSummary: { latest: { date: '2026-06-01' } } },
+		{ name: 'baba', visitSummary: { latest: { date: '2026-05-10' } } },
+		{ name: 'Alpha', visitSummary: { latest: null } },
+		{ name: 'Etta', visitSummary: { latest: { date: '2026-03-01' } } }
+	];
+
+	const placeNames = (rows: RestaurantSortable[]) => rows.map((r) => r.name);
+
+	it('does not mutate the input array', () => {
+		const before = [...PLACES];
+		sortHomeRestaurants(PLACES, 'vault', true);
+		sortHomeRestaurants(PLACES, 'recent', true);
+		expect(PLACES).toEqual(before);
+	});
+
+	it('vault default sorts A–Z case-insensitively', () => {
+		expect(placeNames(sortHomeRestaurants(PLACES, 'vault', false))).toEqual([
+			'Alpha',
+			'Attica',
+			'baba',
+			'Cumulus',
+			'Etta',
+			'Zeta'
+		]);
+	});
+
+	it('vault reversed sorts Z–A case-insensitively', () => {
+		expect(placeNames(sortHomeRestaurants(PLACES, 'vault', true))).toEqual([
+			'Zeta',
+			'Etta',
+			'Cumulus',
+			'baba',
+			'Attica',
+			'Alpha'
+		]);
+	});
+
+	it('recent default sorts newest visited first, same-day A–Z, unvisited at bottom A–Z', () => {
+		expect(placeNames(sortHomeRestaurants(PLACES, 'recent', false))).toEqual([
+			'Attica',
+			'baba',
+			'Cumulus',
+			'Etta',
+			'Alpha',
+			'Zeta'
+		]);
+	});
+
+	it('recent reversed flips visited dates to oldest-first while keeping unvisited at bottom A–Z', () => {
+		expect(placeNames(sortHomeRestaurants(PLACES, 'recent', true))).toEqual([
+			'Etta',
+			'baba',
+			'Cumulus',
+			'Attica',
+			'Alpha',
+			'Zeta'
+		]);
+	});
+});
+
+describe('homeSortDirectionMeta', () => {
+	it('returns expected labels and direction flags for vault and recent', () => {
+		expect(homeSortDirectionMeta('vault', false)).toMatchObject({
+			label: 'A–Z',
+			ascending: true
+		});
+		expect(homeSortDirectionMeta('vault', true)).toMatchObject({
+			label: 'Z–A',
+			ascending: false
+		});
+		expect(homeSortDirectionMeta('recent', false)).toMatchObject({
+			label: 'Newest',
+			ascending: false
+		});
+		expect(homeSortDirectionMeta('recent', true)).toMatchObject({
+			label: 'Oldest',
+			ascending: true
+		});
 	});
 });

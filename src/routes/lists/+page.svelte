@@ -117,7 +117,9 @@
 				href={`/lists/${encodeURIComponent(l.name)}`}
 				class="flex h-28 flex-col justify-between rounded-2xl border border-line bg-panel/60 p-4"
 			>
-				<h2 class="line-clamp-2 text-sm font-medium text-primary">{l.name}</h2>
+				<h2 class="line-clamp-2 text-sm font-medium text-primary">
+					{#if l.icon}<span class="mr-1.5" aria-hidden="true">{l.icon}</span>{/if}{l.name}
+				</h2>
 				<p class="text-xs text-tertiary">
 					{l.count}
 					{l.count === 1 ? 'restaurant' : 'restaurants'}

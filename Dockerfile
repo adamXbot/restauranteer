@@ -19,6 +19,15 @@ ENV PORT=3000
 ENV HOST=0.0.0.0
 ENV VAULT_PATH=/data
 ENV VAULT_SUBDIR=Restaurants
+# Optional derived-state isolation & polling watcher (set at runtime / in compose):
+#   RESTAURANTEER_STATE_DIR=/state  — stores SQLite index + temp files outside /data
+#                                     so WAL/temp churn stays out of synced vaults
+#                                     (iCloud Drive, Syncthing, Dropbox, Obsidian Sync).
+#                                     Left unset by default so existing deploys without
+#                                     a /state volume keep their existing index location.
+#   WATCH_POLLING=1                 — enables chokidar polling mode (recommended on
+#                                     macOS Docker Desktop / VirtioFS and network mounts).
+#   WATCH_POLL_INTERVAL_MS=1000     — poll interval in ms (clamped 250..30000).
 # Max request body the Node server accepts. adapter-node defaults to 512K,
 # which truncates multi-photo visit/dish uploads and surfaces as a generic 400.
 ENV BODY_SIZE_LIMIT=64M
@@ -27,8 +36,8 @@ COPY --from=build /app/build ./build
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 
-# Default vault mount point — override in docker-compose
-RUN mkdir -p /data
+# Default vault (/data) and local derived-state (/state) mount points — override in docker-compose
+RUN mkdir -p /data /state
 
 EXPOSE 3000
 

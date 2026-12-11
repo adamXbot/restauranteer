@@ -175,7 +175,7 @@ export async function deleteSyncFile(abs: string, rel: string): Promise<void> {
 	await unlink(abs);
 	if (isIndexedPath(rel)) {
 		try {
-			removeSingleFile(abs);
+			await removeSingleFile(abs);
 		} catch (err) {
 			log.warn('Sync delete failed to update index', { path: rel, error: String(err) });
 		}

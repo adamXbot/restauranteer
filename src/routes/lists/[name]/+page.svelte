@@ -1,8 +1,11 @@
 <script lang="ts">
-	import { invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
 	import type { PageData } from './$types';
 	import BackLink from '$lib/components/BackLink.svelte';
 	import CopyMarkdownButton from '$lib/components/CopyMarkdownButton.svelte';
+	import ListMemberPicker from '$lib/components/ListMemberPicker.svelte';
+	import ListManageModals, { type ListModalMode } from '$lib/components/ListManageModals.svelte';
+	import { connectivity, OFFLINE_WRITE_MESSAGE } from '$lib/connectivity.svelte';
 
 	let { data }: { data: PageData } = $props();
 
@@ -13,20 +16,19 @@
 	}
 
 	type AddResult = { url: string; status: 'added' | 'skipped' | 'error'; reason?: string };
-	type VaultHit = { uuid: string; name: string; suburb: string | null; address: string | null };
 
-	// svelte-ignore state_referenced_locally
-	let showAdd = $state(data.restaurants.length === 0);
+	let showPicker = $state(false);
+	let showAddUrl = $state(false);
+	let manageMode = $state<ListModalMode>(null);
+
 	let pasteText = $state('');
 	let adding = $state(false);
 	let addResults = $state<AddResult[]>([]);
-	let vaultQuery = $state('');
-	let vaultMatches = $state<VaultHit[]>([]);
-	let vaultSearching = $state(false);
-	let vaultAddUuid = $state<string | null>(null);
-	let listNote = $state('');
-	let vaultErr = $state<string | null>(null);
-	let vaultTimer: ReturnType<typeof setTimeout> | null = null;
+
+	let removingUuid = $state<string | null>(null);
+	let removeErr = $state<string | null>(null);
+
+	const memberUuids = $derived(data.restaurants.map((r) => r.uuid));
 
 	async function importUrls() {
 		const urls = pasteText
@@ -82,50 +84,33 @@
 		}
 	}
 
-	function onVaultSearchInput() {
-		if (vaultTimer) clearTimeout(vaultTimer);
-		vaultTimer = setTimeout(runVaultSearch, 200);
-	}
-
-	async function runVaultSearch() {
-		const q = vaultQuery.trim();
-		vaultErr = null;
-		if (q.length < 2) {
-			vaultMatches = [];
+	async function removeFromList(uuid: string) {
+		if (!connectivity.online) {
+			removeErr = OFFLINE_WRITE_MESSAGE;
 			return;
 		}
-		vaultSearching = true;
+		removingUuid = uuid;
+		removeErr = null;
 		try {
-			const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-			if (!res.ok) throw new Error(`Search failed: ${res.status}`);
-			const payload = (await res.json()) as { vault: VaultHit[] };
-			const existing = new Set(data.restaurants.map((r) => r.uuid));
-			vaultMatches = payload.vault.filter((r) => !existing.has(r.uuid));
-		} catch (e) {
-			vaultErr = String(e instanceof Error ? e.message : e);
-		} finally {
-			vaultSearching = false;
-		}
-	}
-
-	async function addExisting(uuid: string) {
-		vaultAddUuid = uuid;
-		vaultErr = null;
-		try {
-			const res = await fetch(`/api/lists/${encodeURIComponent(data.name)}/restaurants`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ uuid, note: listNote })
-			});
-			if (!res.ok) throw new Error((await res.text()) || `Failed: ${res.status}`);
-			vaultQuery = '';
-			vaultMatches = [];
-			listNote = '';
+			const res = await fetch(
+				`/api/lists/${encodeURIComponent(data.name)}/restaurants?uuid=${encodeURIComponent(uuid)}`,
+				{ method: 'DELETE' }
+			);
+			if (!res.ok) {
+				const text = await res.text().catch(() => '');
+				try {
+					const parsed = JSON.parse(text) as { message?: string };
+					removeErr = parsed.message || text || `Failed: ${res.status}`;
+				} catch {
+					removeErr = text || `Failed: ${res.status}`;
+				}
+				return;
+			}
 			await invalidateAll();
 		} catch (e) {
-			vaultErr = String(e instanceof Error ? e.message : e);
+			removeErr = e instanceof Error ? e.message : String(e);
 		} finally {
-			vaultAddUuid = null;
+			removingUuid = null;
 		}
 	}
 </script>
@@ -133,8 +118,8 @@
 <header class="px-5 pt-6 pb-3">
 	<BackLink href="/lists" label="All lists" />
 	<div class="mt-2 flex items-start justify-between gap-3">
-		<h1 class="text-2xl font-semibold text-primary">
-			{#if data.meta?.icon}<span class="mr-1">{data.meta.icon}</span>{/if}{data.name}
+		<h1 class="min-w-0 break-words text-2xl font-semibold text-primary">
+			{#if data.meta?.icon}<span class="mr-1.5" aria-hidden="true">{data.meta.icon}</span>{/if}{data.name}
 		</h1>
 		<CopyMarkdownButton
 			text={null}
@@ -160,83 +145,53 @@
 			Imported from Google Maps ↗
 		</a>
 	{/if}
+
+	<div class="mt-3 flex flex-wrap items-center gap-2">
+		<button
+			type="button"
+			onclick={() => (manageMode = 'rename')}
+			class="rounded-xl border border-line bg-panel/60 px-3 py-1.5 text-xs font-medium text-secondary hover:border-line-strong hover:text-primary"
+		>
+			Rename
+		</button>
+		<button
+			type="button"
+			onclick={() => (manageMode = 'icon')}
+			class="rounded-xl border border-line bg-panel/60 px-3 py-1.5 text-xs font-medium text-secondary hover:border-line-strong hover:text-primary"
+		>
+			{data.meta?.icon ? `Icon ${data.meta.icon}` : 'Icon'}
+		</button>
+		<button
+			type="button"
+			onclick={() => (manageMode = 'delete')}
+			class="rounded-xl border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger/15"
+		>
+			Delete list
+		</button>
+	</div>
 </header>
 
-<section class="px-5">
-	<button
-		type="button"
-		onclick={() => (showAdd = !showAdd)}
-		class="w-full rounded-xl border border-dashed border-line-strong bg-panel/30 px-3 py-2 text-xs text-secondary hover:border-accent/60 hover:text-accent"
-	>
-		{showAdd ? '− Hide add places' : '+ Add places'}
-	</button>
-	{#if showAdd}
-		<div class="mt-2 rounded-2xl border border-line bg-panel/40 p-3">
-			<p class="text-xs font-medium text-secondary">Add from vault</p>
-			<div class="mt-2 flex gap-2">
-				<input
-					type="search"
-					bind:value={vaultQuery}
-					placeholder="Search restaurants"
-					class="min-w-0 flex-1 rounded-xl border border-line bg-canvas px-3 py-2 text-sm text-primary placeholder:text-tertiary focus:border-accent/60 focus:ring-2 focus:ring-accent-ring/30 focus:outline-none"
-					autocomplete="off"
-					autocorrect="off"
-					autocapitalize="off"
-					spellcheck="false"
-					oninput={onVaultSearchInput}
-					onkeydown={(e) => {
-						if (e.key === 'Enter') {
-							e.preventDefault();
-							void runVaultSearch();
-						}
-					}}
-				/>
-				<button
-					type="button"
-					onclick={runVaultSearch}
-					disabled={vaultSearching || vaultQuery.trim().length < 2}
-					class="rounded-xl border border-line-strong bg-panel-2 px-3 py-2 text-xs text-secondary disabled:opacity-50"
-				>
-					{vaultSearching ? '…' : 'Search'}
-				</button>
-			</div>
-			{#if vaultMatches.length > 0}
-				<textarea
-					bind:value={listNote}
-					rows="2"
-					placeholder="Why on this list?"
-					class="mt-2 w-full resize-none rounded-xl border border-line bg-canvas px-3 py-2 text-sm text-primary placeholder:text-tertiary focus:border-accent/60 focus:ring-2 focus:ring-accent-ring/30 focus:outline-none"
-				></textarea>
-				<ul class="mt-2 space-y-2">
-					{#each vaultMatches as match (match.uuid)}
-						<li>
-							<button
-								type="button"
-								onclick={() => addExisting(match.uuid)}
-								disabled={vaultAddUuid !== null}
-								class="block w-full rounded-xl border border-line bg-panel/50 px-3 py-2 text-left disabled:opacity-50"
-							>
-								<span class="block text-sm font-medium text-primary">{match.name}</span>
-								{#if match.suburb || match.address}
-									<span class="mt-0.5 block truncate text-xs text-tertiary"
-										>{match.suburb ?? match.address}</span
-									>
-								{/if}
-								<span class="mt-1 block text-[11px] text-accent">
-									{vaultAddUuid === match.uuid ? 'Adding…' : 'Add to list'}
-								</span>
-							</button>
-						</li>
-					{/each}
-				</ul>
-			{:else if vaultQuery.trim().length >= 2 && !vaultSearching && !vaultErr}
-				<p class="mt-2 text-xs text-tertiary">No vault matches.</p>
-			{/if}
-			{#if vaultErr}
-				<p class="mt-2 text-xs text-danger">{vaultErr}</p>
-			{/if}
+<section class="space-y-2 px-5">
+	<div class="flex flex-wrap gap-2">
+		<button
+			type="button"
+			onclick={() => (showPicker = true)}
+			class="flex-1 rounded-xl bg-accent px-4 py-2.5 text-center text-sm font-medium text-on-accent"
+		>
+			+ Pick from vault
+		</button>
+		<button
+			type="button"
+			onclick={() => (showAddUrl = !showAddUrl)}
+			aria-expanded={showAddUrl}
+			class="rounded-xl border border-line bg-panel/60 px-3.5 py-2.5 text-xs font-medium text-secondary hover:border-line-strong hover:text-primary"
+		>
+			{showAddUrl ? '− Hide URL' : '+ Add by URL'}
+		</button>
+	</div>
 
-			<div class="my-4 h-px bg-line"></div>
+	{#if showAddUrl}
+		<div class="rounded-2xl border border-line bg-panel/40 p-3">
 			<p class="text-xs font-medium text-secondary">Add by URL</p>
 			<p class="mt-0.5 text-[11px] text-tertiary">
 				Google Maps, Apple Maps, review links, and articles.
@@ -279,42 +234,99 @@
 			{/if}
 		</div>
 	{/if}
+
+	{#if removeErr}
+		<p class="text-xs text-danger">{removeErr}</p>
+	{/if}
 </section>
 
 <section class="grid gap-3 px-5 pt-3 pb-10">
 	{#if data.restaurants.length === 0}
 		<div class="rounded-2xl border border-dashed border-line-strong bg-panel/30 p-6">
 			<h2 class="text-base font-medium text-primary">No restaurants yet</h2>
-			<p class="mt-1 text-sm text-secondary">Search your vault or paste a Maps/article URL above.</p>
-			<button
-				type="button"
-				onclick={() => (showAdd = true)}
-				class="mt-4 inline-flex rounded-xl bg-accent px-4 py-2 text-sm font-medium text-on-accent"
-			>
-				Add places
-			</button>
+			<p class="mt-1 text-sm text-secondary">
+				Pick restaurants from your vault or paste a Maps/article URL.
+			</p>
+			<div class="mt-4 flex flex-wrap gap-2">
+				<button
+					type="button"
+					onclick={() => (showPicker = true)}
+					class="inline-flex rounded-xl bg-accent px-4 py-2 text-sm font-medium text-on-accent"
+				>
+					+ Pick from vault
+				</button>
+				<button
+					type="button"
+					onclick={() => (showAddUrl = true)}
+					class="inline-flex rounded-xl border border-line bg-panel/60 px-4 py-2 text-sm font-medium text-secondary"
+				>
+					Add by URL
+				</button>
+			</div>
 		</div>
 	{:else}
 		{#each data.restaurants as r (r.uuid)}
-			<a
-				href={`/restaurant/${r.uuid}`}
-				class="block min-w-0 rounded-2xl border border-line bg-panel/50 p-4"
-			>
-				<div class="flex items-start justify-between gap-3">
-					<div class="min-w-0 flex-1">
-						<h2 class="truncate text-base font-medium text-primary">{r.name}</h2>
-						{#if r.suburb || r.address}
-							<p class="mt-0.5 truncate text-xs text-secondary">{r.suburb ?? r.address}</p>
-						{/if}
-						{#if r.listNote}
-							<p class="mt-2 line-clamp-2 text-xs text-secondary">{r.listNote}</p>
+			<div class="flex min-w-0 items-center gap-2 rounded-2xl border border-line bg-panel/50 p-4">
+				<a href={`/restaurant/${r.uuid}`} class="block min-w-0 flex-1">
+					<div class="flex items-start justify-between gap-3">
+						<div class="min-w-0 flex-1">
+							<h2 class="truncate text-base font-medium text-primary">{r.name}</h2>
+							{#if r.suburb || r.address}
+								<p class="mt-0.5 truncate text-xs text-secondary">{r.suburb ?? r.address}</p>
+							{/if}
+							{#if r.listNote}
+								<p class="mt-2 line-clamp-2 text-xs text-secondary">{r.listNote}</p>
+							{/if}
+						</div>
+						{#if r.rating != null}
+							<span class="shrink-0 text-sm text-rating">★ {r.rating}</span>
 						{/if}
 					</div>
-					{#if r.rating != null}
-						<span class="shrink-0 text-sm text-rating">★ {r.rating}</span>
-					{/if}
-				</div>
-			</a>
+				</a>
+				<button
+					type="button"
+					onclick={() => removeFromList(r.uuid)}
+					disabled={removingUuid === r.uuid || !connectivity.online}
+					title={`Remove ${r.name} from ${data.name}`}
+					aria-label={`Remove ${r.name} from ${data.name}`}
+					class="shrink-0 rounded-xl border border-line bg-panel-2/60 px-2.5 py-1.5 text-xs text-tertiary hover:border-danger/40 hover:text-danger disabled:opacity-50"
+				>
+					{removingUuid === r.uuid ? '…' : 'Remove'}
+				</button>
+			</div>
 		{/each}
 	{/if}
 </section>
+
+{#if showPicker}
+	<ListMemberPicker
+		listName={data.name}
+		vaultRestaurants={data.vaultRestaurants}
+		{memberUuids}
+		onChanged={() => void invalidateAll()}
+		onClose={() => (showPicker = false)}
+	/>
+{/if}
+
+<ListManageModals
+	mode={manageMode}
+	listName={data.name}
+	currentIcon={data.meta?.icon ?? null}
+	restaurantCount={data.restaurants.length}
+	onRenamed={(newName) => {
+		manageMode = null;
+		void goto(`/lists/${encodeURIComponent(newName)}`, {
+			replaceState: true,
+			invalidateAll: true
+		});
+	}}
+	onIconSaved={() => {
+		manageMode = null;
+		void invalidateAll();
+	}}
+	onDeleted={() => {
+		manageMode = null;
+		void goto('/lists', { invalidateAll: true });
+	}}
+	onClose={() => (manageMode = null)}
+/>

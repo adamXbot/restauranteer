@@ -1,7 +1,8 @@
 import chokidar, { type FSWatcher } from 'chokidar';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { restaurantsDir } from '../config';
+import { restaurantsDir, watchPollIntervalMs, watchPollingEnabled } from '../config';
 import { fullReconcile, indexSingleFile, removeSingleFile } from './reconciler';
 import { isMocFile, regenerateAllMocs, writeMocForList } from './moc';
 import { isSelfWrite } from './writer';
@@ -51,12 +52,18 @@ function noteEvent() {
 	if (burstMode) scheduleBulkReconcile();
 }
 
-function shouldIgnore(filePath: string, rootDir: string): boolean {
+export function shouldIgnore(filePath: string, rootDir: string): boolean {
 	if (filePath === rootDir) return false;
 	const rel = path.relative(rootDir, filePath);
 	if (rel.startsWith('..')) return true;
 	const segments = rel.split(path.sep);
-	if (segments.some((s) => s.startsWith('.'))) return true;
+	for (const seg of segments) {
+		if (!seg) continue;
+		if (seg === '.restauranteer' || seg.startsWith('.restauranteer-tmp')) return true;
+		if (seg === '.DS_Store' || seg.toLowerCase() === 'thumbs.db') return true;
+		if (seg.endsWith('.icloud')) return true;
+		if (seg.startsWith('.')) return true;
+	}
 	if (segments[0] === '_attachments') return true;
 	return false;
 }
@@ -102,7 +109,22 @@ async function handleAddOrChange(filePath: string) {
 	}
 }
 
-function handleUnlink(filePath: string) {
+/**
+ * True when an unlink looks like cloud eviction (`.Name.md.icloud` sibling
+ * exists) or a dropped mount (the restaurants root directory itself vanished).
+ * Exported for unit testing.
+ */
+export function isGuardedUnlink(filePath: string): boolean {
+	if (!existsSync(restaurantsDir())) return true;
+	const placeholder = path.join(path.dirname(filePath), `.${path.basename(filePath)}.icloud`);
+	return existsSync(placeholder);
+}
+
+export async function handleUnlink(filePath: string): Promise<void> {
+	if (isGuardedUnlink(filePath)) {
+		log.warn('Skipping watcher unlink (cloud eviction or missing vault root)', { filePath });
+		return;
+	}
 	// Record before the MOC early-return: a file deleted out from under us
 	// (Obsidian, Finder, another sync client) still has to reach sync clients as
 	// a deletion. Re-creating the path clears the tombstone on write.
@@ -110,7 +132,7 @@ function handleUnlink(filePath: string) {
 	if (isMocFile(filePath)) return;
 	noteEvent();
 	if (burstMode) return;
-	const removed = removeSingleFile(filePath);
+	const removed = await removeSingleFile(filePath);
 	if (removed) {
 		regenerateAllMocs().catch((err) =>
 			log.error('Failed to regenerate MOCs after unlink', { error: String(err) })
@@ -121,18 +143,22 @@ function handleUnlink(filePath: string) {
 export function startWatcher(): FSWatcher {
 	if (watcher) return watcher;
 	const dir = restaurantsDir();
-	log.info('Starting watcher', { dir });
+	const usePolling = watchPollingEnabled();
+	const interval = watchPollIntervalMs();
+	const mode = usePolling ? 'polling' : 'native';
+	log.info('Starting watcher', usePolling ? { dir, mode, interval } : { dir, mode });
 
 	watcher = chokidar.watch(dir, {
 		persistent: true,
 		ignoreInitial: true,
+		...(usePolling ? { usePolling: true, interval } : {}),
 		awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 100 },
 		ignored: (filePath) => shouldIgnore(filePath, dir)
 	});
 
 	watcher.on('add', (p) => void handleAddOrChange(p));
 	watcher.on('change', (p) => void handleAddOrChange(p));
-	watcher.on('unlink', handleUnlink);
+	watcher.on('unlink', (p) => void handleUnlink(p));
 	watcher.on('error', (err) => log.error('Watcher error', { error: String(err) }));
 	watcher.on('ready', () => log.info('Watcher ready'));
 

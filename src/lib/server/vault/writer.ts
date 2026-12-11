@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { hashContent, stringify } from './frontmatter';
 import type { Frontmatter } from './types';
-import { tmpDir } from '../config';
+import { config, inboxDir, restaurantsDir, tmpDir } from '../config';
 import { clearVaultTombstone } from '../sync/tombstones';
 
 const SELF_WRITE_TTL_MS = 10_000;
@@ -36,6 +36,44 @@ export function isSelfWrite(filePath: string, sha: string): boolean {
 	return true;
 }
 
+const SAME_DIR_TMP_PREFIX = '.restauranteer-tmp-';
+
+type RenameFn = (oldPath: string, newPath: string) => Promise<void>;
+let renameImpl: RenameFn = rename;
+const crossDevicePairs = new Set<string>();
+
+/** Test hook to simulate cross-device (`EXDEV`) renames. */
+export function _setRenameForTesting(fn: RenameFn | null): void {
+	renameImpl = fn ?? rename;
+	crossDevicePairs.clear();
+}
+
+/** True once any atomic write observed `EXDEV` and switched to same-dir temp fallback. */
+export function hasObservedExdevFallback(): boolean {
+	return crossDevicePairs.size > 0;
+}
+
+async function unlinkQuietly(filePath: string): Promise<void> {
+	try {
+		await unlink(filePath);
+	} catch {
+		// ignore ENOENT or already-renamed
+	}
+}
+
+async function writeToPath(
+	targetPath: string,
+	write: (handle: Awaited<ReturnType<typeof open>>) => Promise<void>
+): Promise<void> {
+	const fh = await open(targetPath, 'w');
+	try {
+		await write(fh);
+		await fh.sync();
+	} finally {
+		await fh.close();
+	}
+}
+
 async function ensureTmp(): Promise<string> {
 	const dir = tmpDir();
 	await mkdir(dir, { recursive: true });
@@ -47,17 +85,55 @@ async function writeTempThenRename(
 	write: (handle: Awaited<ReturnType<typeof open>>) => Promise<void>
 ): Promise<void> {
 	const tmpRoot = await ensureTmp();
-	await mkdir(path.dirname(finalPath), { recursive: true });
+	const finalDir = path.dirname(finalPath);
+	await mkdir(finalDir, { recursive: true });
+
+	const pairKey = `${path.resolve(tmpRoot)}::${path.resolve(config.vaultPath)}`;
+	const writeSameDirAtomic = async () => {
+		const sameDirTmp = path.join(finalDir, `${SAME_DIR_TMP_PREFIX}${randomUUID()}`);
+		let movedSameDir = false;
+		try {
+			await writeToPath(sameDirTmp, write);
+			await renameImpl(sameDirTmp, finalPath);
+			movedSameDir = true;
+		} finally {
+			if (!movedSameDir) {
+				await unlinkQuietly(sameDirTmp);
+			}
+		}
+	};
+
+	if (crossDevicePairs.has(pairKey)) {
+		await writeSameDirAtomic();
+		return;
+	}
+
 	const tmpName = `${path.basename(finalPath)}.tmp-${randomUUID()}`;
 	const tmpPath = path.join(tmpRoot, tmpName);
-	const fh = await open(tmpPath, 'w');
+
+	let movedTmp = false;
 	try {
-		await write(fh);
-		await fh.sync();
+		await writeToPath(tmpPath, write);
+		try {
+			await renameImpl(tmpPath, finalPath);
+			movedTmp = true;
+			return;
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException)?.code !== 'EXDEV') {
+				throw err;
+			}
+		}
+
+		// Cross-device rename (e.g. isolated tmp volume -> vault bind mount).
+		// Remember this device pair so future writes skip the wasted cross-device
+		// write + fsync and write directly to a hidden temp file in the target dir.
+		crossDevicePairs.add(pairKey);
+		await writeSameDirAtomic();
 	} finally {
-		await fh.close();
+		if (!movedTmp) {
+			await unlinkQuietly(tmpPath);
+		}
 	}
-	await rename(tmpPath, finalPath);
 }
 
 export async function atomicWriteText(
@@ -113,17 +189,27 @@ export async function writeMarkdownFile(
 	return { sha, mtime, content };
 }
 
-export async function cleanupOldTmpFiles(): Promise<number> {
-	const dir = tmpDir();
+async function cleanupDirMatching(
+	dir: string,
+	oneHourAgo: number,
+	predicate: (name: string) => boolean,
+	recursive = false
+): Promise<number> {
 	try {
-		const entries = await readdir(dir);
-		const oneHourAgo = Date.now() - 3600_000;
+		const entries = await readdir(dir, { withFileTypes: true });
 		let cleaned = 0;
-		for (const name of entries) {
-			const full = path.join(dir, name);
+		for (const entry of entries) {
+			const full = path.join(dir, entry.name);
+			if (recursive && entry.isDirectory()) {
+				// Skip hidden dot-directories like `.git` or `.obsidian`
+				if (entry.name.startsWith('.')) continue;
+				cleaned += await cleanupDirMatching(full, oneHourAgo, predicate, true);
+				continue;
+			}
+			if (!predicate(entry.name)) continue;
 			try {
 				const s = await stat(full);
-				if (s.mtimeMs < oneHourAgo) {
+				if (s.isFile() && s.mtimeMs < oneHourAgo) {
 					await unlink(full);
 					cleaned++;
 				}
@@ -134,7 +220,21 @@ export async function cleanupOldTmpFiles(): Promise<number> {
 		return cleaned;
 	} catch (err) {
 		const e = err as NodeJS.ErrnoException;
-		if (e.code === 'ENOENT') return 0;
+		if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return 0;
 		throw err;
 	}
+}
+
+export async function cleanupOldTmpFiles(): Promise<number> {
+	const oneHourAgo = Date.now() - 3600_000;
+	const isSameDirTmp = (name: string) => name.startsWith(SAME_DIR_TMP_PREFIX);
+	let cleaned = 0;
+	cleaned += await cleanupDirMatching(tmpDir(), oneHourAgo, () => true, false);
+	// Sweep same-dir fallback temps recursively across the restaurants tree
+	// (including `_Lists/`, `_attachments/<slug>/`, and nested folders), plus
+	// the vault root and `Inbox/` for sync-written files.
+	cleaned += await cleanupDirMatching(restaurantsDir(), oneHourAgo, isSameDirTmp, true);
+	cleaned += await cleanupDirMatching(config.vaultPath, oneHourAgo, isSameDirTmp, false);
+	cleaned += await cleanupDirMatching(inboxDir(), oneHourAgo, isSameDirTmp, true);
+	return cleaned;
 }

@@ -53,12 +53,27 @@ export const GET: RequestHandler = async ({ url }) => {
 	radius = Math.min(radius, MAX_RADIUS_M);
 
 	const source = (url.searchParams.get('source') ?? 'all').toLowerCase();
-	const includeGoogle = source !== 'vault' && hasGoogleKey();
 	const minRatingRaw = url.searchParams.get('min_rating');
 	const minRating =
 		minRatingRaw && Number.isFinite(Number(minRatingRaw)) ? Number(minRatingRaw) : undefined;
 	const cuisinesParam = url.searchParams.get('cuisines');
 	const cuisines = cuisinesParam ? cuisinesParam.split(',').filter(Boolean) : undefined;
+	const listValues = url.searchParams
+		.getAll('list')
+		.map((s) => s.trim())
+		.filter(Boolean);
+	const fallbackLists =
+		listValues.length === 0
+			? (url.searchParams.get('lists') ?? '')
+					.split(',')
+					.map((s) => s.trim())
+					.filter(Boolean)
+			: [];
+	const resolvedLists = listValues.length > 0 ? listValues : fallbackLists;
+	const lists = resolvedLists.length > 0 ? resolvedLists : undefined;
+	// Google places cannot belong to the user's vault lists, so suppress the
+	// external Google lane whenever a list filter is active (iOS parity).
+	const includeGoogle = source !== 'vault' && hasGoogleKey() && (!lists || lists.length === 0);
 	const forceRefresh = url.searchParams.get('refresh') === '1';
 
 	const attributes: Record<string, 'yes' | 'no'> = {};
@@ -77,6 +92,7 @@ export const GET: RequestHandler = async ({ url }) => {
 		...bbox,
 		minRating,
 		cuisines,
+		lists: lists && lists.length > 0 ? lists : undefined,
 		attributes: Object.keys(attributes).length > 0 ? attributes : undefined
 	});
 	const vault: NearVaultResult[] = vaultCandidates

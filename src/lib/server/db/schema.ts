@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
-import { dbPath } from '../config';
+import { config, dbPath } from '../config';
 import { log } from '../log';
 
 let db: Database.Database | null = null;
@@ -179,13 +179,72 @@ const MIGRATIONS: string[] = [
 		body,
 		tokenize='unicode61'
 	);
+	`,
+	// v10 — duplicate-id tracking (iOS parity §H3). When two Markdown files on
+	// disk share one frontmatter `id:`, the canonical file keeps its row in
+	// `restaurants` and the shadowed copy is recorded here for side-by-side
+	// comparison and resolution in Settings.
+	`
+	CREATE TABLE IF NOT EXISTS duplicate_files (
+		file_path TEXT PRIMARY KEY,
+		uuid TEXT NOT NULL,
+		detected_at INTEGER NOT NULL,
+		mtime INTEGER NOT NULL DEFAULT 0,
+		sha256 TEXT NOT NULL DEFAULT '',
+		size INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX IF NOT EXISTS idx_duplicate_files_uuid ON duplicate_files(uuid);
+	`,
+	// v11 — per-visit photo count for the home Visits chronological feed
+	// (`×N` badge over visit thumbnails when a visit has multiple photos).
+	`
+	ALTER TABLE visits ADD COLUMN photo_count INTEGER NOT NULL DEFAULT 0;
 	`
 ];
+
+/**
+ * If the configured `dbPath()` points outside the legacy vault-internal
+ * location (`{vault}/.restauranteer/index.db`) and does not exist yet, while
+ * the legacy database DOES exist, copy the legacy database safely via SQLite
+ * `VACUUM INTO` so `sync_tombstones`, `link_inbox`, and conflict logs survive
+ * upgrading to `RESTAURANTEER_STATE_DIR` / `RESTAURANTEER_INDEX_PATH`.
+ * The legacy file is left untouched as a backup.
+ */
+function migrateLegacyDbIfNeeded(targetPath: string): void {
+	const legacyPath = path.join(config.vaultPath, '.restauranteer', 'index.db');
+	if (path.resolve(targetPath) === path.resolve(legacyPath)) return;
+	if (existsSync(targetPath) || !existsSync(legacyPath)) return;
+
+	let legacyHandle: Database.Database | null = null;
+	try {
+		legacyHandle = new Database(legacyPath);
+		const escapedTarget = targetPath.replace(/'/g, "''");
+		legacyHandle.exec(`VACUUM INTO '${escapedTarget}'`);
+		log.info('Migrated legacy SQLite index to isolated state path', {
+			from: legacyPath,
+			to: targetPath
+		});
+	} catch (err) {
+		log.warn('Failed to migrate legacy SQLite index — starting fresh at state path', {
+			from: legacyPath,
+			to: targetPath,
+			error: String(err)
+		});
+		try {
+			if (existsSync(targetPath)) unlinkSync(targetPath);
+		} catch {
+			// ignore partial file cleanup errors
+		}
+	} finally {
+		legacyHandle?.close();
+	}
+}
 
 export function getDb(): Database.Database {
 	if (db) return db;
 	const p = dbPath();
 	mkdirSync(path.dirname(p), { recursive: true });
+	migrateLegacyDbIfNeeded(p);
 	const handle = new Database(p);
 	handle.pragma('journal_mode = WAL');
 	handle.pragma('foreign_keys = ON');

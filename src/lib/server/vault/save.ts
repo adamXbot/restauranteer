@@ -16,17 +16,20 @@ export async function saveRestaurant(
 	filePath: string,
 	frontmatter: Frontmatter,
 	body: string,
-	options: { affectedLists?: string[] } = {}
+	options: { affectedLists?: string[]; forcePromote?: boolean } = {}
 ): Promise<{ sha: string; mtime: number }> {
 	const { sha, mtime, content } = await writeMarkdownFile(filePath, frontmatter, body);
-	upsertRestaurant({
-		frontmatter,
-		body,
-		rawContent: content,
-		filePath,
-		mtime,
-		sha256: sha
-	});
+	upsertRestaurant(
+		{
+			frontmatter,
+			body,
+			rawContent: content,
+			filePath,
+			mtime,
+			sha256: sha
+		},
+		options.forcePromote ? { forcePromote: true } : undefined
+	);
 	for (const list of options.affectedLists ?? []) {
 		await writeMocForList(list);
 	}

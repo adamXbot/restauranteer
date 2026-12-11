@@ -4,6 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { formatDistance } from '$lib/geo';
 	import CuisinePicker from '$lib/components/CuisinePicker.svelte';
+	import ListFilterPicker from '$lib/components/ListFilterPicker.svelte';
 	import { loadMapKit } from '$lib/appleMapKit';
 	import { loadGoogleMaps, GOOGLE_DARK_STYLES } from '$lib/googleMaps';
 	import { navigationUrl, labelForApp, type NavigationApp } from '$lib/navigation';
@@ -35,6 +36,7 @@
 		mapboxToken = '',
 		googleEnabled = false,
 		allCuisines = [],
+		allLists = [],
 		from = 'near',
 		hideResults = false,
 		onState
@@ -45,6 +47,7 @@
 		mapboxToken?: string;
 		googleEnabled?: boolean;
 		allCuisines?: string[];
+		allLists?: string[];
 		from?: string;
 		/** Hide the built-in results list (the embedder renders its own rail). */
 		hideResults?: boolean;
@@ -89,6 +92,7 @@
 		address: string | null;
 		rating: number | null;
 		cuisine: string[];
+		lists?: string[];
 		attributes?: Record<string, 'yes' | 'no'>;
 	};
 	type Result = VaultResult | GoogleResult;
@@ -111,6 +115,8 @@
 	let ratingIdx = $state(0); // any
 	let cuisines = $state<string[]>([]);
 	let pickingCuisine = $state(false);
+	let lists = $state<string[]>([]);
+	let pickingLists = $state(false);
 	// Per-attribute filter: undefined = unset, 'yes'/'no' = enforce.
 	let attributeFilter = $state<Record<string, 'yes' | 'no'>>({});
 	function cycleAttribute(id: string) {
@@ -167,11 +173,12 @@
 	const radius = $derived(RADII[radiusIdx]);
 	const minRating = $derived(RATINGS[ratingIdx]);
 
-	// Apply cuisine + min-rating filters to the no-center vault list. The
-	// `/api/near` results path already filters by all three (including radius)
-	// once a center pin is dropped.
+	// Apply cuisine, list, rating, and attribute filters to the no-center vault
+	// list. The `/api/near` results path already filters by all of them (plus
+	// radius) once a center pin is dropped.
 	const filteredVaultPins = $derived.by(() => {
 		const cuisinesLc = cuisines.map((c) => c.toLowerCase());
+		const listsLc = lists.map((l) => l.toLowerCase());
 		const attrEntries = Object.entries(attributeFilter);
 		return [...vaultPins]
 			.filter((p) => {
@@ -179,6 +186,10 @@
 				if (cuisinesLc.length > 0) {
 					const have = p.cuisine.map((c) => c.toLowerCase());
 					if (!have.some((c) => cuisinesLc.includes(c))) return false;
+				}
+				if (listsLc.length > 0) {
+					const have = (p.lists ?? []).map((l) => l.toLowerCase());
+					if (!have.some((l) => listsLc.includes(l))) return false;
 				}
 				for (const [id, want] of attrEntries) {
 					if (p.attributes?.[id] !== want) return false;
@@ -190,8 +201,18 @@
 			);
 	});
 	const filtersActive = $derived(
-		minRating > 0 || cuisines.length > 0 || Object.keys(attributeFilter).length > 0
+		minRating > 0 ||
+			cuisines.length > 0 ||
+			lists.length > 0 ||
+			Object.keys(attributeFilter).length > 0
 	);
+
+	function clearFilters() {
+		ratingIdx = 0;
+		cuisines = [];
+		lists = [];
+		attributeFilter = {};
+	}
 
 	// Rail snapshot for embedders: the pin's results, mapped to link-ready cards.
 	const railItems = $derived.by<NearRailItem[]>(() => {
@@ -615,6 +636,9 @@
 			});
 			if (minRating > 0) params.set('min_rating', String(minRating));
 			if (cuisines.length > 0) params.set('cuisines', cuisines.join(','));
+			for (const l of lists) {
+				params.append('list', l);
+			}
 			for (const [id, val] of Object.entries(attributeFilter)) {
 				params.set(`attr_${id}`, val);
 			}
@@ -676,6 +700,7 @@
 		radiusIdx: number;
 		ratingIdx: number;
 		cuisines: string[];
+		lists?: string[];
 		attributeFilter: Record<string, 'yes' | 'no'>;
 		results: Result[];
 	};
@@ -690,6 +715,7 @@
 				radiusIdx,
 				ratingIdx,
 				cuisines,
+				lists,
 				attributeFilter,
 				results
 			};
@@ -714,9 +740,13 @@
 			center = saved.center;
 			radiusIdx = saved.radiusIdx;
 			ratingIdx = saved.ratingIdx;
-			cuisines = saved.cuisines;
-			attributeFilter = saved.attributeFilter;
-			results = saved.results;
+			cuisines = Array.isArray(saved.cuisines) ? saved.cuisines : [];
+			const validLists = new Set(allLists.map((l) => l.toLowerCase()));
+			lists = Array.isArray(saved.lists)
+				? saved.lists.filter((l) => typeof l === 'string' && validLists.has(l.toLowerCase()))
+				: [];
+			attributeFilter = saved.attributeFilter ?? {};
+			results = Array.isArray(saved.results) ? saved.results : [];
 		}
 		void loadVaultPins();
 		void (async () => {
@@ -740,6 +770,8 @@
 			void radius;
 			void minRating;
 			void cuisines;
+			void lists;
+			void attributeFilter;
 			drawCenter();
 			void runQuery();
 		}
@@ -757,6 +789,7 @@
 		void radiusIdx;
 		void ratingIdx;
 		void cuisines;
+		void lists;
 		void attributeFilter;
 		void results;
 		saveNearSession();
@@ -813,6 +846,21 @@
 	>
 		{cuisines.length === 0 ? 'Cuisine: any' : `Cuisine: ${cuisines.length}`}
 	</button>
+	{#if allLists.length > 0 || lists.length > 0}
+		<button
+			type="button"
+			onclick={() => (pickingLists = true)}
+			class="rounded-full px-3 py-1.5 text-xs"
+			class:bg-accent={lists.length > 0}
+			class:text-on-accent={lists.length > 0}
+			class:border={lists.length === 0}
+			class:border-line={lists.length === 0}
+			class:bg-panel={lists.length === 0}
+			class:text-secondary={lists.length === 0}
+		>
+			{lists.length === 0 ? 'Lists: any' : `Lists: ${lists.length}`}
+		</button>
+	{/if}
 	{#each preferences.attributes as def (def.id)}
 		{@const state = attributeFilter[def.id]}
 		<button
@@ -862,11 +910,23 @@
 				{/if}
 			</p>
 			{#if filteredVaultPins.length === 0}
-				<p class="text-sm text-tertiary">
-					No vault places match these filters.
-					{#if minRating > 0}Try lowering the rating threshold.{/if}
-					{#if cuisines.length > 0}Try clearing cuisine filters.{/if}
-				</p>
+				<div class="flex flex-wrap items-center gap-2">
+					<p class="text-sm text-tertiary">
+						No vault places match these filters.
+						{#if minRating > 0}Try lowering the rating threshold.{/if}
+						{#if cuisines.length > 0}Try clearing cuisine filters.{/if}
+						{#if lists.length > 0}Try clearing list filters.{/if}
+					</p>
+					{#if filtersActive}
+						<button
+							type="button"
+							onclick={clearFilters}
+							class="rounded-full border border-line bg-panel px-2.5 py-1 text-xs text-secondary"
+						>
+							Clear filters
+						</button>
+					{/if}
+				</div>
 			{:else}
 				<ul class="space-y-2">
 					{#each filteredVaultPins as p (p.uuid)}
@@ -908,11 +968,23 @@
 	{:else if loading && results.length === 0}
 		<p class="text-sm text-tertiary">Searching…</p>
 	{:else if results.length === 0}
-		<p class="text-sm text-tertiary">
-			Nothing within {radius >= 1000 ? `${radius / 1000}km` : `${radius}m`} matches.
-			{#if minRating > 0}Try lowering the rating threshold.{/if}
-			{#if cuisines.length > 0}Try clearing cuisine filters.{/if}
-		</p>
+		<div class="flex flex-wrap items-center gap-2">
+			<p class="text-sm text-tertiary">
+				Nothing within {radius >= 1000 ? `${radius / 1000}km` : `${radius}m`} matches.
+				{#if minRating > 0}Try lowering the rating threshold.{/if}
+				{#if cuisines.length > 0}Try clearing cuisine filters.{/if}
+				{#if lists.length > 0}Try clearing list filters.{/if}
+			</p>
+			{#if filtersActive}
+				<button
+					type="button"
+					onclick={clearFilters}
+					class="rounded-full border border-line bg-panel px-2.5 py-1 text-xs text-secondary"
+				>
+					Clear filters
+				</button>
+			{/if}
+		</div>
 	{:else}
 		<ul class="space-y-2">
 			{#each results as r (r.source === 'vault' ? r.uuid : r.place_id)}
@@ -1045,5 +1117,17 @@
 			pickingCuisine = false;
 		}}
 		onClose={() => (pickingCuisine = false)}
+	/>
+{/if}
+
+{#if pickingLists}
+	<ListFilterPicker
+		all={allLists}
+		selected={lists}
+		onApply={(next) => {
+			lists = next;
+			pickingLists = false;
+		}}
+		onClose={() => (pickingLists = false)}
 	/>
 {/if}
